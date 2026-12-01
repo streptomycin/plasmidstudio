@@ -21,6 +21,7 @@ A browser-based plasmid map editor for molecular biology. Build, annotate, and e
 - **Cloning Studio (NEB HiFi / Gibson, Golden Gate, Restriction Cloning & Mutagenesis)** - multi-fragment assembly (vector + 1–6 inserts from open tabs or pasted DNA), automatic primer design & user-primer testing, classic 1/2-enzyme restriction ligation (with compatible non-identical overhang / hybrid-scar detection and dephosphorylation warnings), and Q5 / QuikChange site-directed mutagenesis (amino acid notation like `K42A` or direct DNA sub/ins/del), with interactive assembly preview, primer order table (TSV), and one-click open construct in a new tab
 - **Codon Usage, Optimizer & Silent Restriction Sites** - analyze CAI, GC3%, rare codons, MW (kDa), and pI across 7 host organisms (*E. coli*, Human, CHO, Yeast, Mouse, Fly, *Arabidopsis*), 1-click codon optimization with Type IIS domestication (`BsaI`/`BsmBI`/`BbsI`/`SapI`) and homopolymer avoidance, and silent restriction site introduction/removal (undoable)
 - **ORF Finder & Auto-Annotate Common Features** - 6-frame circular/linear ORF scanner (configurable min aa, ATG or bacterial GTG/TTG starts, MW kDa & pI) and built-in ~50-part canonical feature library (origins, resistances, promoters, tags, terminators, primers) with seed-and-extend ≥90%–100% identity matching and 1-click batch annotation
+- **Sanger Alignment & `.ab1` Chromatogram Viewer (`A`)** - drop `.ab1` traces or `.fasta`/`.fastq`/`.seq` reads to auto-orient and align across circular plasmids, inspect SNPs/indels with CDS protein impact (silent/missense/nonsense/frameshift), and view synchronized 4-color fluorescence chromatogram traces with Phred quality bars
 - **Inline editing** - click any feature to edit name, color, position, label style, borders
 - **Multi-tab workspace** - up to 10 plasmids open simultaneously
 - **Undo/redo** - 50-level undo history
@@ -133,31 +134,36 @@ This fork extends upstream PlasmidStudio with SnapGene-inspired molecular biolog
 
 ### Annotated Modifications
 
-1. **Cloning Studio Expansion: Classic Restriction Cloning & Site-Directed Mutagenesis (SDM)**
+1. **Sanger Sequencing Alignment & `.ab1` Chromatogram Viewer**
+   - **Pure-JS ABIF (`.ab1`) & Text Read Parser (`A` or toolbar trace icon)** (`app.html`, `plasmid.js`, `plasmid.css`): Parses binary Applied Biosystems `.ab1` files (`FWO_`, `DATA9–12`, `PBAS`, `PLOC`, `PCON`, `SMPL`) as well as `.fasta`/`.fastq`/`.seq` reads and pasted sequences, with optional Q<20 end trimming.
+   - **Circular-Aware Banded Aligner & Variant Impact**: Auto-detects forward/reverse strand, aligns across circular origins via k-mer anchoring + banded semi-global DP, calls SNPs/insertions/deletions with Phred quality, and classifies CDS translation effects (Silent, Missense, Nonsense, Frameshift).
+   - **4-Color Chromatogram & Coverage UI**: Plasmid read coverage strip, clickable variant jump table, and zoomable/gain-adjustable 4-channel SVG chromatogram (`A/C/G/T`, auto-flipped and dye-complemented for reverse reads).
+
+2. **Cloning Studio Expansion: Classic Restriction Cloning & Site-Directed Mutagenesis (`b9f038c`)**
    - **Classic Restriction Cloning (`C` → Restriction)** (`app.html`, `plasmid.js`): 1- or 2-enzyme vector/insert ligation supporting both PCR amplification with RE site tails and direct insert digestion; verifies exact 5′/3′/blunt overhang compatibility including compatible non-identical overhangs (e.g., `BamHI`/`BglII`, `XbaI`/`SpeI`) with hybrid-scar alerts, internal-site warnings, and single-cut/blunt dephosphorylation reminders.
    - **Site-Directed Mutagenesis (`C` → Mutagenesis)** (`app.html`, `plasmid.js`): Supports **Q5 Back-to-Back (non-overlapping)** and **QuikChange (overlapping)** primer design for either **CDS amino acid mutations** (e.g., `V42A`, `H123*`, auto-picking optimal codons on either strand) or **direct DNA substitutions, insertions, and deletions**, remapping features/markers and opening the mutated plasmid in a new tab.
 
-2. **ORF Finder & Auto-Annotate Common Features (`ce53d59`)**
+3. **ORF Finder & Auto-Annotate Common Features (`ce53d59`)**
    - **Auto-Annotate Common Features** (`app.html`, `plasmid.js`): Curated library of ~50 canonical plasmid features (origins, antibiotic resistances, bacterial/mammalian promoters, reporters/genes, affinity tags, 2A peptides, recombination sites, terminators, and common sequencing primers) with fast seed-and-extend matching (100% / ≥95% / ≥90% identity), circular wrap support, overlap detection, and optional import of matched primer sites directly into the Primers tab.
    - **6-Frame ORF Finder**: Circular/linear 6-frame ORF scanner with configurable minimum length (aa), `ATG`-only or bacterial (`ATG/GTG/TTG`) start codons, nested ORF toggle, predicted MW (kDa) & pI, editable names, and 1-click undoable batch add as CDS features.
 
-3. **Interactive Sequence View & DNA/Protein Motif Search (`b420ed1`)**
+4. **Interactive Sequence View & DNA/Protein Motif Search (`b420ed1`)**
    - **Sequence View (`S` or toolbar sequence button)** (`app.html`, `plasmid.js`, `plasmid.css`): Virtualized double-stranded DNA view (60/80/100 bp per row) displaying unique restriction sites, bound primers, stacked feature bars, and inline CDS or 6-frame amino acid translations.
    - **Click/Drag Base Selection**: Live coordinate, length, GC%, SantaLucia Tm, and AA readout with 1-click **+ Feature**, **+ Primer (Fwd/Rev)**, **Set Pos 1**, and **Copy DNA / RevComp / AA**.
    - **Motif Search (`Ctrl/Cmd+F`)**: Search both strands (including circular origin wrap) with IUPAC ambiguity codes (`R/Y/S/W/K/M/B/D/H/V/N`) or 6-frame translated protein motifs (with `X` wildcard) and jump between highlighted hits.
 
-4. **Codon Usage, Codon Optimizer & Silent Restriction Site Tool (`8efe328`)**
+5. **Codon Usage, Codon Optimizer & Silent Restriction Site Tool (`8efe328`)**
    - **Codon Usage Inspector (`U` or feature right-click → Codon Usage & Optimize…)** (`app.html`, `plasmid.js`, `plasmid.css`): Sharp & Li (1987) CAI, GC/GC3%, rare-codon heatmap with interactive click-to-swap synonymous codons, MW (kDa) & pI, and grouped synonymous usage table across 7 hosts (*E. coli* K-12, *H. sapiens*, CHO, *S. cerevisiae*, *M. musculus*, *D. melanogaster*, *A. thaliana*).
    - **1-Click Codon Optimizer**: Balanced high-CAI or Max-CAI strategies guaranteeing 100% identical protein translation, with optional domestication of internal Type IIS / common restriction sites (`BsaI`, `BsmBI`, `BbsI`, `SapI`, `EcoRI`, `BamHI`, `HindIII`, `XhoI`, `NotI`), homopolymer avoidance, GC window balancing, codon diff preview, and undoable **Apply to Plasmid**.
    - **Silent Restriction Site Editor**: Scans any CDS for existing restriction sites removable silently and new 6+ bp unique restriction sites introducible silently without changing any amino acid, with 1-click undoable apply.
 
-5. **Sequence Tools, Primers & Cloning Studio (`9d700e6` / `v1.1.0`)**
+6. **Sequence Tools, Primers & Cloning Studio (`9d700e6` / `v1.1.0`)**
    - **Whole-Plasmid Origin & Strand Tools** (`app.html`, `plasmid.js`, `plasmid.css`): Added **Reverse Complement Plasmid** and **Set Position 1 (Origin Shift)** controls in the Plasmid panel and feature right-click context menu, keeping sequence, features, markers, primers, and undo history synchronized.
    - **Dedicated Primers Tab & Map Visualization** (`app.html`, `plasmid.js`, `plasmid.css`): Added a 3rd sidebar tab (`Primers`) with SantaLucia (1998) nearest-neighbor Tm, GC%, 3′-anchored auto-binding with 5′ tail detection, directional arrow + 5′ tail flap rendering on circular and linear SVGs, live inline editing, SnapGene `.dna` / GenBank `primer_bind` import & export, and URL share-link persistence.
    - **Cloning Studio — NEB HiFi (Gibson) & Golden Gate** (`app.html`, `plasmid.js`, `plasmid.css`): Added `#cloning-modal` (shortcut `C`) supporting multi-fragment assembly (vector + 1–6 inserts from open tabs or pasted DNA), automatic primer design, user-designed primer testing (in silico PCR + homology/Type IIS ligation verification), interactive assembly preview SVG, copyable TSV primer order table, and **Open Assembled Plasmid in New Tab**.
    - **Landing Page & PWA Cache** (`index.html`, `sw.js`, `README.md`): Updated landing metadata and bumped the Service Worker cache version.
 
-6. **Restriction Digestion Map & Virtual Agarose Gel (`46181b3`)**
+7. **Restriction Digestion Map & Virtual Agarose Gel (`46181b3`)**
    - **Digest & Virtual Gel Engine** (`app.html`, `plasmid.js`, `plasmid.css`): Added `#digest-modal` (shortcut `D`) with circular/linear multi-enzyme digestion, Dam/Dcm/CpG complete methylation blocking (plus Dam-dependent `DpnI`), interactive digestion map, virtual agarose gel (0.5%–3.0% agarose, Dark UV & Publication themes, 7 built-in ladders + custom DNA ladders stored in `localStorage` with 1 kb Plus / 100 bp starters), fragment table with **Open Fragment in New Tab**, and SVG/PNG/CSV export.
    - **Built-in Template Sequences** (`plasmid.js`): Embedded full reference DNA sequences for `pUC19` and `pET-28a(+)` and kept `Find Restriction Sites` and `Restriction Digest & Gel` always accessible in the Markers tab.
 

@@ -390,6 +390,9 @@
     <button class="toolbar-btn" id="toolbar-codon" title="Codon Usage, Optimizer &amp; Silent Sites (U)" aria-label="Codon Usage, Optimizer and Silent Restriction Site Tool">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h2m4 0h4M7 12h4m4 0h2M7 16h3m3 0h4"/></svg>
     </button>
+    <button class="toolbar-btn" id="toolbar-sanger" title="Align Sanger Reads &amp; .ab1 Chromatograms (A)" aria-label="Align Sanger sequencing reads and view ab1 chromatograms">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 18 5 18 7 8 10 18 13 5 16 18 19 11 22 18"/></svg>
+    </button>
     <button class="toolbar-btn" id="open-style-themes" title="Feature Styles" aria-label="Feature style themes">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
     </button>
@@ -568,6 +571,7 @@
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>Space</kbd></span><span class="shortcut-desc">Toggle visibility of focused item</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>U</kbd></span><span class="shortcut-desc">Open Codon Usage &amp; Optimizer</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>S</kbd> / <kbd>Ctrl+F</kbd></span><span class="shortcut-desc">Sequence View &amp; DNA/Protein Search</span></div>
+        <div class="info-shortcut"><span class="shortcut-keys"><kbd>A</kbd></span><span class="shortcut-desc">Align Sanger Reads (.ab1 / .fasta)</span></div>
       </div>
       <hr>
       <button id="reset-onboarding" class="info-reset-onboarding">
@@ -1784,6 +1788,101 @@
               </thead>
               <tbody id="ann-orf-tbody"></tbody>
             </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- Sanger Sequencing Alignment & .ab1 Chromatogram Viewer Modal -->
+  <div id="sanger-modal" class="modal-overlay cloning-modal-overlay" role="dialog" aria-modal="true" aria-label="Sanger Alignment & Chromatogram Viewer">
+    <div class="modal-card cloning-modal-card">
+      <div class="digest-modal-header">
+        <div class="digest-modal-title">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 18 5 18 7 8 10 18 13 5 16 18 19 11 22 18"/></svg>
+          <div>
+            <h2>Sanger Alignment &amp; Chromatogram Viewer</h2>
+            <span id="sanger-subtitle" class="digest-subtitle">Align .ab1 traces or .fasta/.seq reads to the current plasmid and inspect SNPs &amp; indels</span>
+          </div>
+        </div>
+        <div class="digest-header-actions">
+          <label class="codon-chk"><input type="checkbox" id="sanger-trim-q" checked> Trim low-Q ends (&lt;Q20)</label>
+          <button type="button" class="btn-sm btn-secondary" id="sanger-clear-btn">Clear Reads</button>
+          <button id="sanger-close" class="digest-close-btn" aria-label="Close">&times;</button>
+        </div>
+      </div>
+
+      <div class="sanger-workspace">
+        <!-- Left sidebar: Upload/Paste + Loaded Reads + Coverage -->
+        <div class="sanger-left-pane">
+          <div id="sanger-dropzone" class="sanger-dropzone" tabindex="0" role="button" aria-label="Drop or select Sanger files">
+            <input type="file" id="sanger-file-input" multiple accept=".ab1,.abi,.seq,.fasta,.fa,.fna,.fastq,.fq,.txt" style="display:none">
+            <strong>Drop <code>.ab1</code> / <code>.fasta</code> / <code>.seq</code> / <code>.fastq</code> files</strong>
+            <span>or click to browse (multiple reads supported)</span>
+          </div>
+          <div class="sanger-paste-box">
+            <input type="text" id="sanger-paste-name" placeholder="Read name (e.g. M13-F_read)" maxlength="40">
+            <textarea id="sanger-paste-seq" rows="2" placeholder="Or paste raw Sanger read sequence (5'->3')…" spellcheck="false"></textarea>
+            <button type="button" class="btn-sm btn-primary" id="sanger-paste-add-btn" style="width:100%">Align Pasted Read</button>
+          </div>
+          <div class="cloning-pane-head" style="margin-top:6px">
+            <span>Aligned Reads (<span id="sanger-read-count">0</span>)</span>
+          </div>
+          <div id="sanger-reads-list" class="sanger-reads-list"></div>
+        </div>
+
+        <!-- Right pane: Coverage Bar + Variant Table + Synchronized Trace SVG -->
+        <div class="sanger-right-pane">
+          <div class="codon-section-card">
+            <div class="codon-card-head">
+              <span>Plasmid Read Coverage</span>
+              <span id="sanger-cov-summary" style="font-size:11px;color:var(--text-muted)">No reads loaded</span>
+            </div>
+            <div id="sanger-cov-wrap" class="sanger-cov-wrap">
+              <svg id="sanger-cov-svg" viewBox="0 0 760 66" style="width:100%;height:66px;display:block"></svg>
+            </div>
+          </div>
+
+          <div class="codon-section-card" style="flex:1;min-height:240px">
+            <div class="codon-card-head">
+              <span id="sanger-trace-title">Chromatogram &amp; Base Alignment</span>
+              <div style="display:flex;align-items:center;gap:10px;font-size:11px">
+                <label class="codon-chk">Zoom
+                  <select id="sanger-zoom" style="width:auto;margin:0;padding:2px 6px;font-size:11px">
+                    <option value="12">Compact</option>
+                    <option value="18" selected>Normal</option>
+                    <option value="26">Wide</option>
+                  </select>
+                </label>
+                <label class="codon-chk">Gain
+                  <input type="range" id="sanger-gain" min="0.5" max="3" step="0.25" value="1" style="width:70px;margin:0">
+                </label>
+              </div>
+            </div>
+            <div id="sanger-trace-scroll" class="sanger-trace-scroll">
+              <div class="cl-diag-empty">Upload one or more <code>.ab1</code> traces or paste a sequencing read on the left to view base-by-base alignment and chromatogram peaks.</div>
+            </div>
+          </div>
+
+          <div class="codon-section-card" style="max-height:190px">
+            <div class="codon-card-head">
+              <span>Detected Variants (SNPs &amp; Indels)</span>
+              <span id="sanger-var-badge" class="cloning-result-badge">0 variants</span>
+            </div>
+            <div class="codon-table-wrap" style="max-height:145px">
+              <table class="digest-table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Plasmid Pos</th>
+                    <th>Ref &rarr; Read</th>
+                    <th>Quality</th>
+                    <th>CDS / Protein Impact</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="sanger-var-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>

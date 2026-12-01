@@ -8185,7 +8185,9 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       const anyModalOpen = $('digest-modal')?.classList.contains('open')
         || $('cloning-modal')?.classList.contains('open')
-        || $('codon-modal')?.classList.contains('open');
+        || $('codon-modal')?.classList.contains('open')
+        || $('annotate-modal')?.classList.contains('open')
+        || $('sanger-modal')?.classList.contains('open');
       if (!anyModalOpen && getSequence().length > 0) {
         e.preventDefault();
         if (viewMode !== 'sequence') setViewMode('sequence');
@@ -8202,6 +8204,7 @@
     if ($('cloning-modal')?.classList.contains('open')) return;
     if ($('codon-modal')?.classList.contains('open')) return;
     if ($('annotate-modal')?.classList.contains('open')) return;
+    if ($('sanger-modal')?.classList.contains('open')) return;
 
     // --- Sidebar list keyboard navigation ---
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -8361,6 +8364,12 @@
       return;
     }
 
+    if ((e.key === 'a' || e.key === 'A') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (typeof openSangerModal === 'function') openSangerModal();
+      return;
+    }
+
     if (e.key === 'r' || e.key === 'R') {
       if (mapRotation !== 0) {
         pushUndo();
@@ -8517,6 +8526,7 @@
     if ($('cloning-modal')?.classList.contains('open') && typeof closeCloningModal === 'function') closeCloningModal();
     if ($('codon-modal')?.classList.contains('open') && typeof closeCodonModal === 'function') closeCodonModal();
     if ($('annotate-modal')?.classList.contains('open') && typeof closeAnnotateModal === 'function') closeAnnotateModal();
+    if ($('sanger-modal')?.classList.contains('open') && typeof closeSangerModal === 'function') closeSangerModal();
     activeProjectIdx = idx;
     restoreState(projects[idx].state);
     undoStack = projects[idx].undoStack ? [...projects[idx].undoStack] : [];
@@ -15662,6 +15672,669 @@
     saveAllProjects();
     closeAnnotateModal();
     showToast(`Added ${added} ORF(s) as CDS features`, 'success');
+  });
+
+  // =========================================================================
+  // --- Sanger Sequencing Alignment & .ab1 Chromatogram Viewer ---
+  // =========================================================================
+  function parseAB1(arrayBuffer, fileName) {
+    const view = new DataView(arrayBuffer);
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.length < 128) throw new Error('File too small to be a valid .ab1 trace.');
+    const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    if (magic !== 'ABIF') throw new Error('Not a valid Applied Biosystems ABIF (.ab1) file.');
+
+    // Root directory entry starts at byte 6
+    const numEntries = view.getInt32(18, false);
+    const dirOffset = view.getInt32(26, false);
+
+    const tags = {};
+    for (let i = 0; i < numEntries; i++) {
+      const off = dirOffset + i * 28;
+      if (off + 28 > bytes.length) break;
+      const name = String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+      const number = view.getInt32(off + 4, false);
+      const elemType = view.getInt16(off + 8, false);
+      const elemSize = view.getInt16(off + 10, false);
+      const numElems = view.getInt32(off + 12, false);
+      const dataSize = view.getInt32(off + 16, false);
+      const dataOff = dataSize <= 4 ? (off + 20) : view.getInt32(off + 20, false);
+      tags[`${name}${number}`] = { name, number, elemType, elemSize, numElems, dataSize, dataOff };
+    }
+
+    const readStr = (entry) => {
+      if (!entry) return '';
+      let s = '';
+      for (let i = 0; i < entry.dataSize && entry.dataOff + i < bytes.length; i++) {
+        s += String.fromCharCode(bytes[entry.dataOff + i]);
+      }
+      return s;
+    };
+    const readInt16Arr = (entry) => {
+      if (!entry) return [];
+      const arr = new Array(entry.numElems);
+      for (let i = 0; i < entry.numElems; i++) {
+        const p = entry.dataOff + i * 2;
+        arr[i] = p + 2 <= bytes.length ? view.getInt16(p, false) : 0;
+      }
+      return arr;
+    };
+    const readUint8Arr = (entry) => {
+      if (!entry) return [];
+      const arr = new Array(entry.numElems);
+      for (let i = 0; i < entry.numElems; i++) {
+        arr[i] = entry.dataOff + i < bytes.length ? bytes[entry.dataOff + i] : 0;
+      }
+      return arr;
+    };
+
+    const fwo = (readStr(tags.FWO_1) || 'GATC').toUpperCase();
+    const seqRaw = readStr(tags.PBAS2 || tags.PBAS1).toUpperCase().replace(/[^ACGTN]/g, '');
+    const peakLocs = readInt16Arr(tags.PLOC2 || tags.PLOC1);
+    const qualities = readUint8Arr(tags.PCON2 || tags.PCON1);
+    const rawChannels = [
+      readInt16Arr(tags.DATA9),
+      readInt16Arr(tags.DATA10),
+      readInt16Arr(tags.DATA11),
+      readInt16Arr(tags.DATA12)
+    ];
+    const traces = { A: [], C: [], G: [], T: [] };
+    for (let c = 0; c < 4; c++) {
+      const base = fwo[c];
+      if (base in traces) traces[base] = rawChannels[c];
+    }
+    let sampleName = '';
+    if (tags.SMPL1 && tags.SMPL1.dataSize > 1) {
+      const pLen = bytes[tags.SMPL1.dataOff];
+      for (let i = 1; i <= pLen && tags.SMPL1.dataOff + i < bytes.length; i++) {
+        sampleName += String.fromCharCode(bytes[tags.SMPL1.dataOff + i]);
+      }
+    }
+    const name = (sampleName || (fileName || 'Trace').replace(/\.[^.]+$/, '')).trim();
+    if (!seqRaw.length) throw new Error('No called bases (PBAS) found in .ab1 file.');
+    return {
+      name,
+      seq: seqRaw,
+      qualities: qualities.length === seqRaw.length ? qualities : seqRaw.split('').map(() => 40),
+      peakLocs: peakLocs.length === seqRaw.length ? peakLocs : null,
+      traces: traces.A.length > 0 ? traces : null,
+      isAb1: true
+    };
+  }
+
+  function parseSangerText(text, fileName) {
+    const trimmed = (text || '').trim();
+    const fallbackName = (fileName || 'Read').replace(/\.[^.]+$/, '');
+    if (trimmed.startsWith('@')) {
+      // FASTQ
+      const lines = trimmed.split(/\r?\n/);
+      const name = (lines[0].slice(1).trim().split(/\s+/)[0]) || fallbackName;
+      const seq = (lines[1] || '').toUpperCase().replace(/[^ACGTN]/g, '');
+      const qStr = (lines[3] || '');
+      const qualities = seq.split('').map((_, i) => i < qStr.length ? Math.max(0, qStr.charCodeAt(i) - 33) : 35);
+      return { name, seq, qualities, peakLocs: null, traces: null, isAb1: false };
+    }
+    if (trimmed.startsWith('>')) {
+      const fa = parseFasta(trimmed);
+      const seq = fa.sequence.toUpperCase().replace(/[^ACGTN]/g, '');
+      return { name: fa.name || fallbackName, seq, qualities: seq.split('').map(() => 35), peakLocs: null, traces: null, isAb1: false };
+    }
+    const seq = trimmed.toUpperCase().replace(/[^ACGTN]/g, '');
+    return { name: fallbackName, seq, qualities: seq.split('').map(() => 35), peakLocs: null, traces: null, isAb1: false };
+  }
+
+  // Trim low-quality ends using Mott-like sliding window (Q < 20)
+  function _trimReadEnds(read, doTrim) {
+    const n = read.seq.length;
+    if (!doTrim || !read.qualities || read.qualities.length !== n || n < 30) {
+      return { start: 0, end: n };
+    }
+    const win = 10;
+    let s = 0, e = n;
+    while (s + win < n) {
+      let sum = 0;
+      for (let i = s; i < s + win; i++) sum += read.qualities[i];
+      if (sum / win >= 20) break;
+      s++;
+    }
+    while (e - win > s) {
+      let sum = 0;
+      for (let i = e - win; i < e; i++) sum += read.qualities[i];
+      if (sum / win >= 20) break;
+      e--;
+    }
+    if (e - s < 20) return { start: 0, end: n };
+    return { start: s, end: e };
+  }
+
+  // Circular-aware k-mer anchor + banded semi-global alignment
+  function alignReadToPlasmid(readObj, refSeq, circular, opts) {
+    const ref = cleanDnaSeq(refSeq);
+    const refLen = ref.length;
+    if (refLen < 20) return { ok: false, error: 'Plasmid sequence required.' };
+    const isCirc = circular !== false;
+    const trim = _trimReadEnds(readObj, opts?.trimQ !== false);
+    const subSeq = readObj.seq.slice(trim.start, trim.end);
+    if (subSeq.length < 15) return { ok: false, error: 'Read sequence too short (<15 bp after trimming).' };
+
+    const extRef = isCirc ? ref + ref : ref;
+    const k = Math.min(11, Math.max(7, Math.floor(subSeq.length / 4)));
+
+    // Build k-mer index on extRef (first half + wrap margin)
+    const refIndex = new Map();
+    const indexLimit = isCirc ? refLen + Math.min(subSeq.length, refLen) : refLen - k + 1;
+    for (let i = 0; i <= Math.min(extRef.length - k, indexLimit); i++) {
+      const km = extRef.slice(i, i + k);
+      let arr = refIndex.get(km);
+      if (!arr) { arr = []; refIndex.set(km, arr); }
+      if (arr.length < 6) arr.push(i);
+    }
+
+    const scoreOrientation = (qSeq, strand) => {
+      // Vote for diagonal offset = refPos - qPos (bucketed by 4 bp to absorb small indels)
+      const buckets = new Map();
+      const step = Math.max(1, Math.floor(qSeq.length / 220));
+      for (let qi = 0; qi <= qSeq.length - k; qi += step) {
+        const km = qSeq.slice(qi, qi + k);
+        const hits = refIndex.get(km);
+        if (!hits) continue;
+        for (const ri of hits) {
+          const diag = ri - qi;
+          const b = Math.round(diag / 4);
+          buckets.set(b, (buckets.get(b) || 0) + 1);
+        }
+      }
+      let bestBucket = null, bestVotes = 0;
+      buckets.forEach((v, b) => { if (v > bestVotes) { bestVotes = v; bestBucket = b; } });
+      if (bestBucket === null || bestVotes < 2) return null;
+
+      let approxStart = bestBucket * 4;
+      if (isCirc && approxStart < 0) approxStart += refLen;
+      const band = 26;
+      const rWinStart = Math.max(0, approxStart - band);
+      const rWinEnd = Math.min(extRef.length, approxStart + qSeq.length + band);
+      const rSub = extRef.slice(rWinStart, rWinEnd);
+      const M = qSeq.length, N = rSub.length;
+      if (N < 10) return null;
+
+      // Semi-global banded DP: free start & end gaps on reference (rSub), align full qSeq
+      const MATCH = 2, MISMATCH = -3, GAP = -4;
+      const NEG = -1e9;
+      const W = band * 2 + 1; // columns per row around center j0 = (approxStart - rWinStart) + i
+      const baseOff = approxStart - rWinStart;
+      const dp = new Int32Array((M + 1) * W).fill(NEG);
+      const bt = new Uint8Array((M + 1) * W); // 1=diag, 2=up(ins in read), 3=left(del in read)
+
+      // Row 0: free starting position in rSub
+      for (let dj = 0; dj < W; dj++) {
+        const j = baseOff - band + dj;
+        if (j >= 0 && j <= N) dp[dj] = 0;
+      }
+
+      for (let i = 1; i <= M; i++) {
+        const rowOff = i * W;
+        const prevOff = (i - 1) * W;
+        const qCh = qSeq[i - 1];
+        for (let dj = 0; dj < W; dj++) {
+          const j = baseOff + i - band + dj;
+          if (j < 0 || j > N) continue;
+          let best = NEG, move = 0;
+          // Diagonal: (i-1, j-1) has same dj!
+          if (j > 0) {
+            const rCh = rSub[j - 1];
+            const sc = (qCh === rCh || qCh === 'N') ? MATCH : MISMATCH;
+            const v = dp[prevOff + dj] + sc;
+            if (v > best) { best = v; move = 1; }
+          }
+          // Up (insertion in read, gap in ref): (i-1, j) is dj+1 in prev row
+          if (dj + 1 < W) {
+            const v = dp[prevOff + dj + 1] + GAP;
+            if (v > best) { best = v; move = 2; }
+          }
+          // Left (deletion in read, gap in read): (i, j-1) is dj-1 in cur row
+          if (dj > 0 && j > 0) {
+            const v = dp[rowOff + dj - 1] + GAP;
+            if (v > best) { best = v; move = 3; }
+          }
+          dp[rowOff + dj] = best;
+          bt[rowOff + dj] = move;
+        }
+      }
+
+      // Best score in last row M
+      let bestScore = NEG, bestDj = -1;
+      for (let dj = 0; dj < W; dj++) {
+        const j = baseOff + M - band + dj;
+        if (j >= 0 && j <= N && dp[M * W + dj] > bestScore) {
+          bestScore = dp[M * W + dj];
+          bestDj = dj;
+        }
+      }
+      if (bestDj < 0 || bestScore <= 0) return null;
+
+      // Traceback
+      const aRef = [], aRead = [], aRefPos1 = [], aReadOrigIdx = [];
+      let i = M, dj = bestDj;
+      while (i > 0) {
+        const j = baseOff + i - band + dj;
+        const move = bt[i * W + dj];
+        const origIdx = strand === 1 ? (trim.start + i - 1) : (trim.end - i);
+        if (move === 1) {
+          aRef.push(rSub[j - 1]);
+          aRead.push(qSeq[i - 1]);
+          aRefPos1.push(((rWinStart + j - 1) % refLen) + 1);
+          aReadOrigIdx.push(origIdx);
+          i--;
+        } else if (move === 2) {
+          aRef.push('-');
+          aRead.push(qSeq[i - 1]);
+          aRefPos1.push(((rWinStart + Math.max(0, j - 1)) % refLen) + 1);
+          aReadOrigIdx.push(origIdx);
+          i--; dj++;
+        } else if (move === 3) {
+          aRef.push(rSub[j - 1]);
+          aRead.push('-');
+          aRefPos1.push(((rWinStart + j - 1) % refLen) + 1);
+          aReadOrigIdx.push(-1);
+          dj--;
+        } else break;
+      }
+      aRef.reverse(); aRead.reverse(); aRefPos1.reverse(); aReadOrigIdx.reverse();
+
+      let matches = 0;
+      for (let c = 0; c < aRef.length; c++) {
+        if (aRef[c] === aRead[c] && aRef[c] !== '-') matches++;
+      }
+      const identityPct = aRef.length ? (matches / aRef.length) * 100 : 0;
+      return {
+        ok: true, strand, score: bestScore, identityPct,
+        refStart: aRefPos1[0], refEnd: aRefPos1[aRefPos1.length - 1],
+        wraps: aRefPos1[0] > aRefPos1[aRefPos1.length - 1],
+        alignedRef: aRef, alignedRead: aRead, alignedRefPos1: aRefPos1, alignedReadIdx: aReadOrigIdx,
+        trimStart: trim.start, trimEnd: trim.end
+      };
+    };
+
+    const fwd = scoreOrientation(subSeq, 1);
+    const rev = scoreOrientation(revComp(subSeq), -1);
+    const best = (fwd && rev) ? (fwd.score >= rev.score ? fwd : rev) : (fwd || rev);
+    if (!best || best.identityPct < 55) {
+      return { ok: false, error: 'Could not align read to current plasmid sequence (low similarity).' };
+    }
+
+    // Extract SNPs & Indels and classify CDS protein impact
+    const variants = [];
+    const classifyImpact = (pos1, varType, refBase, altBase) => {
+      for (const f of features) {
+        if (f.type !== 'gene' && f.type !== 'resistance') continue;
+        const inFeat = f.start <= f.end ? (pos1 >= f.start && pos1 <= f.end) : (pos1 >= f.start || pos1 <= f.end);
+        if (!inFeat) continue;
+        if (varType !== 'SNP') return `${f.name}: Frameshift (${varType})`;
+        const raw = f.end >= f.start ? ref.slice(f.start - 1, f.end) : ref.slice(f.start - 1) + ref.slice(0, f.end);
+        const isRev = f.direction === -1;
+        const offsetFromStart = pos1 >= f.start ? (pos1 - f.start) : (refLen - f.start + pos1);
+        const codingPos = isRev ? (raw.length - 1 - offsetFromStart) : offsetFromStart;
+        const codonIdx = Math.floor(codingPos / 3);
+        const ntInCodon = codingPos % 3;
+        const coding = isRev ? revComp(raw) : raw;
+        if (codonIdx * 3 + 3 > coding.length) return `${f.name}`;
+        const origCod = coding.slice(codonIdx * 3, codonIdx * 3 + 3);
+        const mutBase = isRev ? complement(altBase) : altBase;
+        const newCod = origCod.slice(0, ntInCodon) + mutBase + origCod.slice(ntInCodon + 1);
+        const aa1 = CODON_TABLE[origCod] || '?';
+        const aa2 = CODON_TABLE[newCod] || '?';
+        if (aa1 === aa2) return `${f.name}: Silent (${aa1}${codonIdx + 1})`;
+        if (aa2 === '*') return `${f.name}: Nonsense (${aa1}${codonIdx + 1}*)`;
+        return `${f.name}: Missense (${aa1}${codonIdx + 1}${aa2})`;
+      }
+      return 'Intergenic / Non-CDS';
+    };
+
+    for (let c = 0; c < best.alignedRef.length; c++) {
+      const rCh = best.alignedRef[c], qCh = best.alignedRead[c];
+      if (rCh === qCh) continue;
+      const pos1 = best.alignedRefPos1[c];
+      const oIdx = best.alignedReadIdx[c];
+      const qual = oIdx >= 0 && readObj.qualities ? readObj.qualities[oIdx] : null;
+      if (rCh === '-') {
+        variants.push({ col: c, type: 'INS', pos1, ref: '—', alt: qCh, qual, impact: classifyImpact(pos1, 'INS', '', qCh) });
+      } else if (qCh === '-') {
+        variants.push({ col: c, type: 'DEL', pos1, ref: rCh, alt: '—', qual, impact: classifyImpact(pos1, 'DEL', rCh, '') });
+      } else {
+        variants.push({ col: c, type: 'SNP', pos1, ref: rCh, alt: qCh, qual, impact: classifyImpact(pos1, 'SNP', rCh, qCh) });
+      }
+    }
+    best.variants = variants;
+    return best;
+  }
+
+  // --- Sanger Modal Controller & 4-Color Chromatogram SVG Renderer ---
+  const sangerModal = $('sanger-modal');
+  const sangerDropzone = $('sanger-dropzone');
+  const sangerFileInput = $('sanger-file-input');
+  const sangerReadsList = $('sanger-reads-list');
+  const sangerReadCount = $('sanger-read-count');
+  const sangerCovSvg = $('sanger-cov-svg');
+  const sangerCovSummary = $('sanger-cov-summary');
+  const sangerTraceScroll = $('sanger-trace-scroll');
+  const sangerTraceTitle = $('sanger-trace-title');
+  const sangerVarTbody = $('sanger-var-tbody');
+  const sangerVarBadge = $('sanger-var-badge');
+
+  const _sangerState = {
+    reads: [], // [{ readObj, alignment }]
+    selectedIdx: -1,
+    pxPerBase: 18,
+    gain: 1.0
+  };
+
+  function _realignAllSangerReads() {
+    const seq = getSequence();
+    const trimQ = !!$('sanger-trim-q')?.checked;
+    _sangerState.reads.forEach(item => {
+      item.alignment = seq.length > 0
+        ? alignReadToPlasmid(item.readObj, seq, viewMode !== 'linear', { trimQ })
+        : { ok: false, error: 'No plasmid DNA sequence loaded.' };
+    });
+    _renderSangerUI();
+  }
+
+  function _renderSangerCoverageSvg() {
+    const seq = getSequence();
+    const W = 760, H = 66;
+    if (!seq.length) { sangerCovSvg.innerHTML = ''; return; }
+    const total = seq.length;
+    const padL = 12, padR = 12, barW = W - padL - padR;
+    let svg = `<rect x="${padL}" y="12" width="${barW}" height="8" rx="4" fill="var(--border-light, #e2e8f0)"/>`;
+    // Overlay plasmid features subtly
+    features.forEach(f => {
+      if (f.visible === false) return;
+      const x1 = padL + ((f.start - 1) / total) * barW;
+      const x2 = f.end >= f.start ? padL + (f.end / total) * barW : padL + barW;
+      svg += `<rect x="${x1.toFixed(1)}" y="12" width="${Math.max(2, x2 - x1).toFixed(1)}" height="8" rx="2" fill="${f.color || '#6366f1'}" opacity="0.65"><title>${escHtml(f.name)}</title></rect>`;
+    });
+    // Draw aligned reads
+    const aligned = _sangerState.reads.filter(r => r.alignment && r.alignment.ok);
+    sangerCovSummary.textContent = aligned.length > 0
+      ? `${aligned.length} / ${_sangerState.reads.length} read(s) aligned to ${total.toLocaleString()} bp plasmid`
+      : `${_sangerState.reads.length} read(s) loaded`;
+    aligned.forEach((item, rowIdx) => {
+      const origIdx = _sangerState.reads.indexOf(item);
+      const al = item.alignment;
+      const y = 26 + (rowIdx % 4) * 9;
+      const col = al.identityPct >= 99 ? '#16a34a' : al.identityPct >= 95 ? '#f59e0b' : '#dc2626';
+      const isSel = origIdx === _sangerState.selectedIdx;
+      const drawBar = (s1, e1) => {
+        const x1 = padL + ((s1 - 1) / total) * barW;
+        const w = Math.max(4, ((e1 - s1 + 1) / total) * barW);
+        svg += `<rect x="${x1.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="6" rx="3" fill="${col}" stroke="${isSel ? 'var(--text-primary, #0f172a)' : 'none'}" stroke-width="1.5" style="cursor:pointer" data-ridx="${origIdx}"><title>${escHtml(item.readObj.name)}: ${al.refStart}..${al.refEnd} (${al.identityPct.toFixed(1)}%)</title></rect>`;
+      };
+      if (!al.wraps) drawBar(al.refStart, al.refEnd);
+      else { drawBar(al.refStart, total); drawBar(1, al.refEnd); }
+    });
+    sangerCovSvg.innerHTML = svg;
+  }
+
+  function _renderSangerTraceSvg(item) {
+    if (!item || !item.alignment || !item.alignment.ok) {
+      sangerTraceTitle.textContent = 'Chromatogram & Base Alignment';
+      sangerTraceScroll.innerHTML = `<div class="cl-diag-empty">${item ? escHtml(item.alignment?.error || 'Read failed to align.') : 'Upload one or more <code>.ab1</code> traces or paste a sequencing read to inspect alignment & chromatogram peaks.'}</div>`;
+      sangerVarBadge.textContent = '0 variants';
+      sangerVarBadge.className = 'cloning-result-badge';
+      sangerVarTbody.innerHTML = '';
+      return;
+    }
+
+    const r = item.readObj;
+    const al = item.alignment;
+    const cols = al.alignedRef.length;
+    const px = _sangerState.pxPerBase || 18;
+    const gain = _sangerState.gain || 1.0;
+    const padX = 24;
+    const svgW = Math.max(500, cols * px + padX * 2);
+    const hasTrace = !!(r.traces && r.peakLocs && r.traces.A.length > 0);
+    const traceTop = 76, traceH = hasTrace ? 116 : 0;
+    const svgH = hasTrace ? (traceTop + traceH + 14) : 92;
+
+    sangerTraceTitle.textContent = `${r.name} · ${al.strand === 1 ? 'Fwd (+)' : 'Rev (−)'} · ${al.refStart.toLocaleString()}..${al.refEnd.toLocaleString()} · ${al.identityPct.toFixed(1)}% identity`;
+
+    const BASE_COL = { A: '#16a34a', C: '#2563eb', G: 'var(--text-primary, #1e293b)', T: '#dc2626', N: '#94a3b8', '-': '#dc2626' };
+    let svg = `<svg id="sanger-trace-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg">`;
+
+    // Base columns: coordinate ruler, ref base, match indicator, read base, Phred Q bar
+    for (let c = 0; c < cols; c++) {
+      const x = padX + c * px + px / 2;
+      const rCh = al.alignedRef[c], qCh = al.alignedRead[c];
+      const pos1 = al.alignedRefPos1[c];
+      const isDiff = rCh !== qCh;
+      if (isDiff) {
+        svg += `<rect x="${(x - px / 2).toFixed(1)}" y="14" width="${px}" height="${svgH - 18}" fill="${rCh === '-' ? 'rgba(16,185,129,.12)' : qCh === '-' ? 'rgba(220,38,38,.12)' : 'rgba(245,158,11,.18)'}"/>`;
+      }
+      if (c === 0 || pos1 % 10 === 0) {
+        svg += `<text x="${x.toFixed(1)}" y="11" text-anchor="middle" font-size="8.5" fill="var(--text-muted, #64748b)" font-family="SF Mono, monospace">${pos1}</text>`;
+      }
+      // Ref base
+      svg += `<text x="${x.toFixed(1)}" y="28" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-secondary, #475569)" font-family="SF Mono, monospace">${rCh}</text>`;
+      // Match/mismatch glyph
+      const sym = !isDiff ? '|' : (rCh === '-' ? '+' : qCh === '-' ? '−' : '×');
+      svg += `<text x="${x.toFixed(1)}" y="41" text-anchor="middle" font-size="9.5" font-weight="700" fill="${isDiff ? '#dc2626' : '#94a3b8'}" font-family="SF Mono, monospace">${sym}</text>`;
+      // Read base
+      svg += `<text x="${x.toFixed(1)}" y="55" text-anchor="middle" font-size="12" font-weight="700" fill="${BASE_COL[qCh] || '#64748b'}" font-family="SF Mono, monospace">${qCh}</text>`;
+      // Quality bar
+      const oIdx = al.alignedReadIdx[c];
+      if (oIdx >= 0 && r.qualities) {
+        const qVal = Math.min(60, r.qualities[oIdx] || 0);
+        const qH = Math.max(2, (qVal / 60) * 12);
+        const qCol = qVal >= 30 ? '#16a34a' : qVal >= 20 ? '#f59e0b' : '#dc2626';
+        svg += `<rect x="${(x - px * 0.32).toFixed(1)}" y="${(72 - qH).toFixed(1)}" width="${(px * 0.64).toFixed(1)}" height="${qH.toFixed(1)}" rx="1" fill="${qCol}" opacity="0.65"><title>Phred Q${qVal}</title></rect>`;
+      }
+    }
+
+    // 4-Color Chromatogram Traces (for .ab1 files; auto-complemented & flipped when strand === -1!)
+    if (hasTrace) {
+      const revMap = al.strand === -1 ? { A: 'T', T: 'A', C: 'G', G: 'C' } : { A: 'A', T: 'T', C: 'C', G: 'G' };
+      // Find peak scale across aligned region
+      let maxAmp = 100;
+      const validIndices = al.alignedReadIdx.filter(idx => idx >= 0);
+      if (validIndices.length > 0) {
+        const pMin = Math.min(r.peakLocs[validIndices[0]], r.peakLocs[validIndices[validIndices.length - 1]]);
+        const pMax = Math.max(r.peakLocs[validIndices[0]], r.peakLocs[validIndices[validIndices.length - 1]]);
+        for (const ch of ['A', 'C', 'G', 'T']) {
+          const arr = r.traces[ch];
+          for (let t = Math.max(0, pMin); t < Math.min(arr.length, pMax + 1); t += 2) {
+            if (arr[t] > maxAmp) maxAmp = arr[t];
+          }
+        }
+      }
+
+      const samplesPerBase = 5;
+      const traceBaseY = traceTop + traceH;
+      svg += `<line x1="${padX}" y1="${traceBaseY}" x2="${svgW - padX}" y2="${traceBaseY}" stroke="var(--border-light, #e2e8f0)" stroke-width="1"/>`;
+
+      for (const displayBase of ['A', 'C', 'G', 'T']) {
+        const srcArr = r.traces[revMap[displayBase]];
+        if (!srcArr || !srcArr.length) continue;
+        const pts = [];
+        for (let c = 0; c < cols; c++) {
+          const oIdx = al.alignedReadIdx[c];
+          if (oIdx < 0) continue;
+          const pk = r.peakLocs[oIdx];
+          if (pk == null) continue;
+          const prevPk = oIdx > 0 ? r.peakLocs[oIdx - 1] : pk - 10;
+          const nextPk = oIdx + 1 < r.peakLocs.length ? r.peakLocs[oIdx + 1] : pk + 10;
+          const span = Math.max(6, Math.min(20, Math.round((nextPk - prevPk) / 2)));
+          const xCenter = padX + c * px + px / 2;
+          for (let s = 0; s < samplesPerBase; s++) {
+            const frac = (s / (samplesPerBase - 1)) - 0.5; // -0.5 .. +0.5
+            const traceIdx = Math.round(pk + (al.strand === -1 ? -frac : frac) * span);
+            const rawV = (traceIdx >= 0 && traceIdx < srcArr.length) ? Math.max(0, srcArr[traceIdx]) : 0;
+            const normH = Math.min(traceH - 4, (rawV / maxAmp) * (traceH - 8) * gain);
+            const x = xCenter + frac * px;
+            const y = traceBaseY - normH;
+            pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+          }
+        }
+        if (pts.length > 1) {
+          svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${BASE_COL[displayBase]}" stroke-width="1.35" opacity="0.88"/>`;
+        }
+      }
+    }
+
+    svg += '</svg>';
+    sangerTraceScroll.innerHTML = svg;
+
+    // Render variant table
+    const vars = al.variants || [];
+    sangerVarBadge.textContent = `${vars.length} variant${vars.length === 1 ? '' : 's'}`;
+    sangerVarBadge.className = 'cloning-result-badge ' + (vars.length === 0 ? 'ok' : 'err');
+    if (vars.length === 0) {
+      sangerVarTbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#16a34a;font-weight:600;padding:12px">\u2713 100% match across aligned region — no SNPs or indels detected!</td></tr>';
+    } else {
+      sangerVarTbody.innerHTML = vars.map(v => `<tr>
+        <td><span class="sanger-var-pill ${v.type.toLowerCase()}">${v.type}</span></td>
+        <td style="font-family:'SF Mono',monospace">${v.pos1.toLocaleString()} bp</td>
+        <td style="font-family:'SF Mono',monospace;font-weight:700">${v.ref} &rarr; ${v.alt}</td>
+        <td>${v.qual != null ? `Q${v.qual}` : '—'}</td>
+        <td>${escHtml(v.impact)}</td>
+        <td><button type="button" class="digest-copy-seq sanger-jump-col" data-col="${v.col}">Jump</button></td>
+      </tr>`).join('');
+    }
+  }
+
+  function _renderSangerUI() {
+    sangerReadCount.textContent = String(_sangerState.reads.length);
+    if (_sangerState.reads.length === 0) {
+      sangerReadsList.innerHTML = '<div style="font-size:11.5px;color:var(--text-muted);text-align:center;padding:12px">No reads aligned yet.</div>';
+      _sangerState.selectedIdx = -1;
+    } else {
+      if (_sangerState.selectedIdx < 0 || _sangerState.selectedIdx >= _sangerState.reads.length) {
+        _sangerState.selectedIdx = 0;
+      }
+      sangerReadsList.innerHTML = _sangerState.reads.map((item, idx) => {
+        const al = item.alignment;
+        const ok = al && al.ok;
+        const active = idx === _sangerState.selectedIdx ? ' active' : '';
+        const meta = ok
+          ? `${al.strand === 1 ? 'Fwd' : 'Rev'} &middot; ${al.refStart}..${al.refEnd} &middot; <strong>${al.identityPct.toFixed(1)}%</strong> &middot; ${al.variants.length} var`
+          : `<span style="color:#dc2626">${escHtml(al?.error || 'Unaligned')}</span>`;
+        return `<div class="sanger-read-card${active}" data-ridx="${idx}">
+          <div class="sanger-read-head">
+            <span>${escHtml(item.readObj.name)}${item.readObj.isAb1 ? ' <small style="color:var(--accent)">.ab1</small>' : ''}</span>
+            <button type="button" class="cl-frag-icon-btn danger sanger-rm-read" data-ridx="${idx}" title="Remove read">&times;</button>
+          </div>
+          <div class="sanger-read-meta">${meta}</div>
+        </div>`;
+      }).join('');
+    }
+    _renderSangerCoverageSvg();
+    _renderSangerTraceSvg(_sangerState.reads[_sangerState.selectedIdx] || null);
+  }
+
+  function addSangerRead(readObj) {
+    const seq = getSequence();
+    const trimQ = !!$('sanger-trim-q')?.checked;
+    const alignment = seq.length > 0
+      ? alignReadToPlasmid(readObj, seq, viewMode !== 'linear', { trimQ })
+      : { ok: false, error: 'No plasmid DNA sequence loaded.' };
+    _sangerState.reads.push({ readObj, alignment });
+    _sangerState.selectedIdx = _sangerState.reads.length - 1;
+    _renderSangerUI();
+  }
+
+  function _handleSangerFiles(fileList) {
+    Array.from(fileList || []).forEach(file => {
+      const ext = file.name.split('.').pop().toLowerCase();
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const readObj = (ext === 'ab1' || ext === 'abi')
+            ? parseAB1(reader.result, file.name)
+            : parseSangerText(reader.result, file.name);
+          addSangerRead(readObj);
+        } catch (err) {
+          showToast(`Failed to parse ${file.name}: ${err.message}`, 'error');
+        }
+      };
+      if (ext === 'ab1' || ext === 'abi') reader.readAsArrayBuffer(file);
+      else reader.readAsText(file);
+    });
+  }
+
+  function openSangerModal() {
+    closeAllPopovers();
+    _realignAllSangerReads();
+    sangerModal.classList.add('open');
+  }
+  function closeSangerModal() { closeModal(sangerModal); }
+
+  $('toolbar-sanger')?.addEventListener('click', openSangerModal);
+  $('sanger-close')?.addEventListener('click', closeSangerModal);
+  sangerModal?.addEventListener('click', e => { if (e.target === sangerModal) closeSangerModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && sangerModal?.classList.contains('open')) { e.preventDefault(); closeSangerModal(); }
+  });
+
+  sangerDropzone?.addEventListener('click', () => sangerFileInput?.click());
+  sangerDropzone?.addEventListener('dragover', e => { e.preventDefault(); sangerDropzone.classList.add('dragover'); });
+  sangerDropzone?.addEventListener('dragleave', () => sangerDropzone.classList.remove('dragover'));
+  sangerDropzone?.addEventListener('drop', e => {
+    e.preventDefault(); sangerDropzone.classList.remove('dragover');
+    _handleSangerFiles(e.dataTransfer?.files);
+  });
+  sangerFileInput?.addEventListener('change', () => {
+    _handleSangerFiles(sangerFileInput.files);
+    sangerFileInput.value = '';
+  });
+
+  $('sanger-paste-add-btn')?.addEventListener('click', () => {
+    const raw = ($('sanger-paste-seq')?.value || '').trim();
+    if (!raw) { showToast('Paste a sequencing read first', 'error'); return; }
+    const name = ($('sanger-paste-name')?.value || '').trim() || `Read_${_sangerState.reads.length + 1}`;
+    const readObj = parseSangerText(raw, name);
+    if (readObj.seq.length < 15) { showToast('Read must contain at least 15 DNA bases', 'error'); return; }
+    readObj.name = name;
+    addSangerRead(readObj);
+    $('sanger-paste-seq').value = '';
+  });
+
+  $('sanger-clear-btn')?.addEventListener('click', () => {
+    _sangerState.reads = []; _sangerState.selectedIdx = -1; _renderSangerUI();
+  });
+  $('sanger-trim-q')?.addEventListener('change', _realignAllSangerReads);
+  $('sanger-zoom')?.addEventListener('change', e => {
+    _sangerState.pxPerBase = parseInt(e.target.value) || 18;
+    _renderSangerTraceSvg(_sangerState.reads[_sangerState.selectedIdx] || null);
+  });
+  $('sanger-gain')?.addEventListener('input', e => {
+    _sangerState.gain = parseFloat(e.target.value) || 1.0;
+    _renderSangerTraceSvg(_sangerState.reads[_sangerState.selectedIdx] || null);
+  });
+
+  sangerReadsList?.addEventListener('click', e => {
+    const rm = e.target.closest('.sanger-rm-read');
+    if (rm) {
+      e.stopPropagation();
+      const i = parseInt(rm.dataset.ridx);
+      _sangerState.reads.splice(i, 1);
+      if (_sangerState.selectedIdx >= _sangerState.reads.length) _sangerState.selectedIdx = _sangerState.reads.length - 1;
+      _renderSangerUI();
+      return;
+    }
+    const card = e.target.closest('.sanger-read-card');
+    if (card) {
+      _sangerState.selectedIdx = parseInt(card.dataset.ridx);
+      _renderSangerUI();
+    }
+  });
+  sangerCovSvg?.addEventListener('click', e => {
+    const rEl = e.target.closest('[data-ridx]');
+    if (rEl) { _sangerState.selectedIdx = parseInt(rEl.dataset.ridx); _renderSangerUI(); }
+  });
+  sangerVarTbody?.addEventListener('click', e => {
+    const btn = e.target.closest('.sanger-jump-col');
+    if (!btn || !sangerTraceScroll) return;
+    const col = parseInt(btn.dataset.col) || 0;
+    sangerTraceScroll.scrollLeft = Math.max(0, col * (_sangerState.pxPerBase || 18) - 180);
   });
 
   // --- Feature Style Theme Modal ---
