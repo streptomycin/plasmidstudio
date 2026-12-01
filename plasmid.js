@@ -821,6 +821,26 @@
   let primers = []; // [{ name, seq (5'->3'), color, visible }]
   let selectedPrimerIdx = -1;
   let showPrimersOnMap = true;
+  let historyLog = []; // [{ date, action }]
+
+  function recordHistory(action) {
+    if (!action) return;
+    const d = new Date();
+    const ts = d.toISOString().slice(0, 16).replace('T', ' ');
+    historyLog.push({ date: ts, action: String(action).slice(0, 160) });
+    if (historyLog.length > 40) historyLog.shift();
+  }
+
+  function calcProteinExtCoeff(aaSeq) {
+    const clean = (aaSeq || '').replace(/\*/g, '').toUpperCase();
+    let w = 0, y = 0, c = 0;
+    for (let i = 0; i < clean.length; i++) {
+      if (clean[i] === 'W') w++;
+      else if (clean[i] === 'Y') y++;
+      else if (clean[i] === 'C') c++;
+    }
+    return w * 5500 + y * 1490 + Math.floor(c / 2) * 125;
+  }
 
   // --- SantaLucia (1998) Unified Nearest-Neighbor Tm & Primer Auto-Binding ---
   const NN_PARAMS = {
@@ -1311,7 +1331,7 @@
       if (h3.dataset.target) collapsedSections[h3.dataset.target] = h3.classList.contains('collapsed');
     });
     return JSON.stringify({
-      features, markers, primers, R, trackW, trackSpacing, bbCfg, tickCfg, gcTrackCfg, ringStyles, linearCfg, linearTickCfg,
+      features, markers, primers, historyLog, R, trackW, trackSpacing, bbCfg, tickCfg, gcTrackCfg, ringStyles, linearCfg, linearTickCfg,
       centerStyle, showCenterName, showCenterLength, lengthFormat, mapRotation,
       plasmidName: $plasmidName.value,
       seqLength: $seqLength.value,
@@ -1334,6 +1354,7 @@
       features: JSON.parse(JSON.stringify(features)),
       markers: JSON.parse(JSON.stringify(markers)),
       primers: JSON.parse(JSON.stringify(primers)),
+      historyLog: JSON.parse(JSON.stringify(historyLog)),
       R, trackW, trackSpacing,
       bbCfg: Object.assign({}, bbCfg),
       tickCfg: Object.assign({}, tickCfg),
@@ -1359,6 +1380,7 @@
     features = s.features;
     markers = s.markers;
     primers = Array.isArray(s.primers) ? s.primers : [];
+    historyLog = Array.isArray(s.historyLog) ? s.historyLog : [];
     R = s.R;
     trackW = s.trackW;
     if (s.trackSpacing != null) trackSpacing = s.trackSpacing;
@@ -1677,6 +1699,7 @@
     renderMarkerList();
     if (typeof renderPrimerList === 'function') renderPrimerList();
     render();
+    recordHistory('Reverse complemented plasmid');
     saveAllProjects();
     showToast('Plasmid reverse complemented', 'success');
   }
@@ -1719,6 +1742,7 @@
     renderMarkerList();
     if (typeof renderPrimerList === 'function') renderPrimerList();
     render();
+    recordHistory(`Shifted origin: former base ${pos.toLocaleString()} set to position 1`);
     saveAllProjects();
     showToast(`Origin moved: former base ${pos.toLocaleString()} is now position 1`, 'success');
   }
@@ -1931,8 +1955,45 @@
     }
     html += '</table>';
 
+    // dsDNA Molecular Weight & Molar Calculator (handy for HiFi / Golden Gate reactions)
+    if (total > 0) {
+      const dsMwDa = total * 617.96 + 36.04;
+      const dsMwKda = dsMwDa / 1000;
+      const pmolPerUg = 1e6 / dsMwDa;
+      const ngFor005Pmol = 0.05 * dsMwDa / 1000;
+      html += '<div class="stats-section-title" style="margin-top:10px">dsDNA Molecular Calculator</div>';
+      html += '<table class="stats-table">';
+      html += `<tr><td>dsDNA MW</td><td>${dsMwKda >= 1000 ? (dsMwKda / 1000).toFixed(2) + ' MDa' : dsMwKda.toFixed(1) + ' kDa'}</td></tr>`;
+      html += `<tr><td>1 &mu;g equals</td><td>${pmolPerUg.toFixed(3)} pmol</td></tr>`;
+      html += `<tr><td>0.05 pmol (50 fmol)</td><td>${ngFor005Pmol.toFixed(1)} ng</td></tr>`;
+      html += '</table>';
+      html += `<div style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px">
+        <input type="number" id="stats-ng-in" value="50" min="0" step="5" style="width:68px;margin:0;padding:3px 6px;font-size:11px" aria-label="DNA mass in ng">
+        <span style="color:var(--text-muted)">ng =</span>
+        <strong id="stats-pmol-out" style="color:var(--accent)">${(50 * 1000 / dsMwDa).toFixed(3)} pmol</strong>
+      </div>`;
+    }
+
+    // Cloning & Edit Provenance History
+    if (historyLog.length > 0) {
+      html += '<div class="stats-section-title" style="margin-top:10px">History Log</div>';
+      html += '<div style="max-height:110px;overflow-y:auto;font-size:10.5px;color:var(--text-secondary);line-height:1.45">';
+      historyLog.slice().reverse().forEach(h => {
+        html += `<div style="margin-bottom:3px"><span style="color:var(--text-muted)">${escHtml(h.date)}</span> &middot; ${escHtml(h.action)}</div>`;
+      });
+      html += '</div>';
+    }
+
     return html;
   }
+
+  statsBody?.addEventListener('input', e => {
+    if (e.target.id !== 'stats-ng-in') return;
+    const ng = parseFloat(e.target.value) || 0;
+    const dsMwDa = getLength() * 617.96 + 36.04;
+    const out = $('stats-pmol-out');
+    if (out) out.textContent = (ng * 1000 / dsMwDa).toFixed(3) + ' pmol';
+  });
 
   $toolbarBp.addEventListener('click', e => {
     e.stopPropagation();
@@ -5447,7 +5508,10 @@
             const maxAA = 80;
             let protDisplay = protein.slice(0, maxAA).replace(/(.{10})/g, '$1 ').trim();
             if (protein.length > maxAA) protDisplay += ' …';
-            proteinEl.textContent = protDisplay + '  (' + protein.length + ' aa)';
+            const mw = calcProteinMW(protein);
+            const pi = calcProteinPI(protein);
+            const ext = calcProteinExtCoeff(protein);
+            proteinEl.textContent = `${protDisplay}  (${protein.length} aa · ${mw.toFixed(1)} kDa · pI ${pi.toFixed(1)} · ε280 ${ext.toLocaleString()})`;
             proteinEl.classList.add('visible');
           } else {
             proteinEl.classList.remove('visible');
@@ -7455,6 +7519,11 @@
     gb += `SOURCE      .\n`;
     gb += `  ORGANISM  .\n`;
     gb += `COMMENT     Exported from PlasmidStudio.\n`;
+    if (historyLog.length > 0) {
+      historyLog.forEach(h => {
+        gb += `COMMENT     [${h.date}] ${h.action}\n`;
+      });
+    }
 
     // FEATURES
     if (features.length > 0 || (primers.length > 0 && seq)) {
@@ -7527,6 +7596,86 @@
     downloadBlob(blob, getPlasmidFilename() + '.gb');
     flashExport();
     showToast('GenBank exported', 'success');
+  });
+
+  // SnapGene (.dna) binary export (compatible with SnapGene Viewer & PlasmidStudio import)
+  function generateSnapGene() {
+    const enc = new TextEncoder();
+    const name = ($plasmidName.value || 'Untitled').trim();
+    const seq = getSequence().toUpperCase().replace(/[^ACGTN]/g, '');
+    const isCirc = viewMode !== 'linear';
+    const xmlEsc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    const blocks = [];
+    const pushBlock = (type, payloadBytes) => {
+      const hdr = new Uint8Array(5);
+      hdr[0] = type;
+      new DataView(hdr.buffer).setUint32(1, payloadBytes.length, false);
+      blocks.push(hdr, payloadBytes);
+    };
+
+    // Header: 0x09 + uint32 BE (14) + "SnapGene" (8) + uint16(1) + uint16(14) + uint16(14)
+    const header = new Uint8Array(19);
+    const hdv = new DataView(header.buffer);
+    header[0] = 0x09;
+    hdv.setUint32(1, 14, false);
+    header.set(enc.encode('SnapGene'), 5);
+    hdv.setUint16(13, 1, false);
+    hdv.setUint16(15, 14, false);
+    hdv.setUint16(17, 14, false);
+    blocks.push(header);
+
+    // Block 0: DNA sequence (1st byte topology flags: bit 0 = circular)
+    const seqBytes = enc.encode(seq);
+    const dnaPayload = new Uint8Array(1 + seqBytes.length);
+    dnaPayload[0] = isCirc ? 0x01 : 0x00;
+    dnaPayload.set(seqBytes, 1);
+    pushBlock(0, dnaPayload);
+
+    // Block 6: Notes XML (CustomMapLabel + history Description)
+    const descLines = ['Exported from PlasmidStudio', ...historyLog.map(h => `[${h.date}] ${h.action}`)].join('\n');
+    const notesXml = `<Notes><CustomMapLabel>${xmlEsc(name)}</CustomMapLabel><Description>${xmlEsc(descLines)}</Description></Notes>`;
+    pushBlock(6, enc.encode(notesXml));
+
+    // Block 10: Features XML
+    const typeToSg = { gene:'CDS', resistance:'CDS', promoter:'promoter', terminator:'terminator', origin:'rep_origin', regulatory:'regulatory', primer:'primer_bind', misc:'misc_feature' };
+    const featXmlParts = features.filter(f => f.visible !== false).map(f => {
+      const dir = f.direction === 1 ? '1' : f.direction === -1 ? '2' : '0';
+      const sgType = typeToSg[f.type] || 'misc_feature';
+      const col = f.color || '#64748b';
+      const range = f.end >= f.start ? `${f.start}-${f.end}` : `${f.start}-${seq.length || f.start}`;
+      return `<Feature name="${xmlEsc(f.name)}" type="${sgType}" directionality="${dir}"><Segment range="${range}" color="${xmlEsc(col)}" type="standard"/></Feature>`;
+    });
+    const featsXml = `<Features>${featXmlParts.join('')}</Features>`;
+    pushBlock(10, enc.encode(featsXml));
+
+    // Block 5: Primers XML
+    if (primers.length > 0) {
+      const primXmlParts = primers.filter(p => p.visible !== false && p.seq).map(p =>
+        `<Primer name="${xmlEsc(p.name)}" sequence="${xmlEsc(cleanDnaSeq(p.seq))}" color="${xmlEsc(p.color || '#7c3aed')}"/>`
+      );
+      if (primXmlParts.length > 0) {
+        pushBlock(5, enc.encode(`<Primers>${primXmlParts.join('')}</Primers>`));
+      }
+    }
+
+    const totalBytes = blocks.reduce((sum, b) => sum + b.length, 0);
+    const out = new Uint8Array(totalBytes);
+    let off = 0;
+    blocks.forEach(b => { out.set(b, off); off += b.length; });
+    return out.buffer;
+  }
+
+  $('export-snapgene-btn')?.addEventListener('click', () => {
+    if (!getSequence().length) {
+      showToast('Load a DNA sequence before exporting to SnapGene (.dna)', 'error');
+      return;
+    }
+    const buf = generateSnapGene();
+    const blob = new Blob([buf], { type: 'application/octet-stream' });
+    downloadBlob(blob, getPlasmidFilename() + '.dna');
+    flashExport();
+    showToast('SnapGene (.dna) exported', 'success');
   });
 
   // JSON export
@@ -8430,7 +8579,7 @@
 
   function getBlankState(name, seqLen) {
     return {
-      features: [], markers: [], primers: [],
+      features: [], markers: [], primers: [], historyLog: [],
       inputMode: 'length',
       R: 220, trackW: 28, trackSpacing: 30,
       bbCfg: { fill:'#e2e8f0', edge:'#cbd5e1', edgeWidth:1, opacity:1 },
@@ -9753,6 +9902,7 @@
       });
     }
     stateObj.markers = endMarkers;
+    stateObj.historyLog = [{ date: new Date().toISOString().slice(0, 16).replace('T', ' '), action: `Digested fragment #${frag.id} (${frag.length.toLocaleString()} bp, ${frag.start}..${frag.end}) from ${parentName}` }];
 
     const proj = addProject(JSON.stringify(stateObj), true);
     if (proj) {
@@ -13490,6 +13640,9 @@
     stateObj.primers = (res.primers || []).map(p => ({
       name: p.name, seq: p.seq, color: p.color || '#7c3aed', visible: true
     }));
+    const methodNames = { hifi: 'NEB HiFi / Gibson', goldengate: `Golden Gate (${res.enzyme?.name || 'Type IIS'})`, restriction: 'Restriction Cloning', sdm: `Mutagenesis (${res.sdmStrategy || 'Q5'})` };
+    const segDesc = (res.segments || []).map(s => s.name).join(' + ');
+    stateObj.historyLog = [{ date: new Date().toISOString().slice(0, 16).replace('T', ' '), action: `${methodNames[res.method] || 'Cloned'}: ${segDesc} (${res.assembledSeq.length.toLocaleString()} bp)` }];
 
     const proj = addProject(JSON.stringify(stateObj), true);
     if (proj) {
@@ -14377,6 +14530,7 @@
     if (seqInfoEl) { seqInfoEl.textContent = updatedPlasmid.length + ' bp detected'; seqInfoEl.style.color = ''; }
     renderPrimerList();
     render();
+    recordHistory(toastMsg || `Codon/silent edit applied to ${f.name}`);
     saveAllProjects();
     _refreshCodonView();
     showToast(toastMsg || `Applied silent edit to "${f.name}" (Ctrl+Z to undo)`, 'success');
@@ -15636,6 +15790,7 @@
     renderFeatureList();
     renderPrimerList();
     render();
+    recordHistory(`Auto-annotated ${featAdded} feature(s)${primAdded ? ` and ${primAdded} primer(s)` : ''}`);
     saveAllProjects();
     closeAnnotateModal();
     const parts = [];
@@ -16336,6 +16491,52 @@
     const col = parseInt(btn.dataset.col) || 0;
     sangerTraceScroll.scrollLeft = Math.max(0, col * (_sangerState.pxPerBase || 18) - 180);
   });
+
+  // --- Quick Restriction Enzyme Map Display Presets ---
+  const COMMON_6_CUTTERS = new Set([
+    'EcoRI','BamHI','HindIII','XbaI','SalI','PstI','KpnI','SacI','SmaI','XhoI',
+    'NcoI','NdeI','NotI','SpeI','BglII','EcoRV','ClaI','ApaI','AgeI','NheI','MluI','SphI'
+  ]);
+
+  function applyQuickRePreset(preset) {
+    const seq = getSequence();
+    if (preset === 'clear') {
+      const before = markers.length;
+      if (before === 0) return;
+      pushUndo();
+      markers = markers.filter(m => !m.enzyme);
+      const removed = before - markers.length;
+      renderMarkerList(); render(); saveAllProjects();
+      showToast(removed > 0 ? `Cleared ${removed} RE marker(s)` : 'No RE markers to clear', 'info');
+      return;
+    }
+    if (!seq.length) { showToast('Load a DNA sequence first to scan restriction sites', 'error'); return; }
+    const isCirc = viewMode !== 'linear';
+    const existingKeys = new Set(markers.map(m => `${m.name}:${m.position}`));
+    const toAdd = [];
+    RE_ENZYMES.forEach(enz => {
+      if (enz.seq.length < 6) return;
+      if (preset === 'common' && !COMMON_6_CUTTERS.has(enz.name)) return;
+      const sites = findCutSites(enz, seq, isCirc);
+      if (sites.length !== 1) return;
+      const pos = sites[0];
+      if (existingKeys.has(`${enz.name}:${pos}`)) return;
+      toAdd.push({
+        name: enz.name, position: pos, color: '#dc2626',
+        enzyme: { seq: enz.seq, cut: enz.cut, cut3: enz.cut3 != null ? enz.cut3 : enz.seq.length - enz.cut },
+        ...MARKER_DEFAULTS, outerText: enz.name, innerText: String(pos)
+      });
+    });
+    if (toAdd.length === 0) { showToast('No new matching single-cutter sites to add', 'info'); return; }
+    pushUndo();
+    markers.push(...toAdd);
+    renderMarkerList(); render(); saveAllProjects();
+    showToast(`Added ${toAdd.length} ${preset === 'common' ? 'common 6-cutter' : 'unique 1-cutter'} RE marker(s)`, 'success');
+  }
+
+  $('re-preset-unique')?.addEventListener('click', () => applyQuickRePreset('unique'));
+  $('re-preset-common')?.addEventListener('click', () => applyQuickRePreset('common'));
+  $('re-preset-clear')?.addEventListener('click', () => applyQuickRePreset('clear'));
 
   // --- Feature Style Theme Modal ---
   const styleThemeModal = $('style-theme-modal');
