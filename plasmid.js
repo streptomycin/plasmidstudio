@@ -9647,7 +9647,7 @@
   }
 
   // Remap parent plasmid features onto a digested fragment's 1-based coordinate system (1..frag.length)
-  function _remapFeaturesForFragment(frag, parentLen) {
+  function _remapFeaturesForFragment(frag, parentLen, sourceFeatures) {
     if (!frag || frag.length <= 0) return [];
     const pieces = !frag.wraps
       ? [{ pStart: frag.start, pEnd: frag.end, fOffset: 0 }]
@@ -9659,7 +9659,7 @@
           ]);
 
     const mapped = [];
-    features.forEach(f => {
+    (sourceFeatures || features).forEach(f => {
       if (f.visible === false) return;
       const featSegs = f.start <= f.end
         ? [[f.start, f.end]]
@@ -11494,7 +11494,7 @@
   const GG_SPACERS = ['AAGCAA', 'TTGCAT', 'GCTAGA', 'CGTACT', 'TGACGA', 'CATGCT'];
 
   let _cloningState = {
-    method: 'hifi',        // 'hifi' | 'goldengate'
+    method: 'hifi',        // 'hifi' | 'goldengate' | 'restriction' | 'sdm'
     mode: 'design',        // 'design' | 'test'
     hifiOverlap: 20,
     hifiTm: 60,
@@ -11503,6 +11503,22 @@
     ggTm: 60,
     ggSpacerLen: 6,
     ggCustomOh: [],        // optional user-edited junction overhangs
+    rePrep: 'pcr',         // 'pcr' | 'digest'
+    reTm: 60,
+    reSpacerLen: 6,
+    reInsEnz1: '',
+    reInsEnz2: '',
+    sdm: {
+      strategy: 'q5',      // 'q5' | 'quikchange'
+      tm: 62,
+      editMode: 'aa',      // 'aa' | 'dna'
+      featIdx: 0,
+      aaNotation: '',      // e.g. 'K42A'
+      dnaStart: 400,
+      dnaEnd: 402,
+      dnaReplace: 'GCG',
+      dnaOp: 'sub'         // 'sub' | 'ins' | 'del'
+    },
     vector: {
       source: 'tab',       // 'tab' | 'paste'
       tabIdx: 0,
@@ -12658,7 +12674,10 @@
     leftLbls.forEach(it => drawJLbl(it, false));
 
     const prodName = (clProductName.value || 'Assembled Plasmid').trim();
-    const methodLbl = result.method === 'goldengate' ? `Golden Gate (${result.enzyme.name})` : 'NEB HiFi / Gibson';
+    const methodLbl = result.method === 'goldengate' ? `Golden Gate (${result.enzyme.name})`
+      : result.method === 'restriction' ? 'Restriction Cloning'
+      : result.method === 'sdm' ? `Mutagenesis (${result.sdmStrategy === 'quikchange' ? 'QuikChange' : 'Q5'})`
+      : 'NEB HiFi / Gibson';
     svg += `<text x="${mcx}" y="${mcy - 14}" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="700" fill="var(--text-primary, #1e293b)" font-family="Inter, sans-serif">${escHtml(prodName.length > 20 ? prodName.slice(0, 19) + '\u2026' : prodName)}</text>`;
     svg += `<text x="${mcx}" y="${mcy + 5}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="var(--text-secondary, #64748b)" font-family="Inter, sans-serif">${total.toLocaleString()} bp</text>`;
     svg += `<text x="${mcx}" y="${mcy + 22}" text-anchor="middle" dominant-baseline="central" font-size="10" fill="var(--text-muted, #6b7584)" font-family="Inter, sans-serif">${escHtml(methodLbl)}</text>`;
@@ -12717,12 +12736,379 @@
     }).join('');
   }
 
-  // Render Fragment Builder UI (Vector + Inserts)
+  // =========================================================================
+  // --- Classic Restriction Cloning & Site-Directed Mutagenesis (SDM) ---
+  // =========================================================================
+  function getEnzymeStickyInfo(enz) {
+    if (!enz) return { type: 'blunt', ohSeq: '', cut5: 0, cut3: 0, len: 0 };
+    const cut5 = enz.cut;
+    const cut3 = enz.cut3 != null ? enz.cut3 : (enz.seq.length - enz.cut);
+    if (cut5 === cut3) return { type: 'blunt', ohSeq: '', cut5, cut3, len: 0 };
+    if (cut5 < cut3) {
+      return { type: '5', ohSeq: enz.seq.slice(cut5, cut3), cut5, cut3, len: cut3 - cut5 };
+    }
+    return { type: '3', ohSeq: enz.seq.slice(cut3, cut5), cut5, cut3, len: cut5 - cut3 };
+  }
+
+  function areRestrictionEndsCompatible(enzA, enzB) {
+    const a = getEnzymeStickyInfo(enzA);
+    const b = getEnzymeStickyInfo(enzB);
+    if (a.type !== b.type) return { ok: false, reason: `Incompatible end types (${enzA.name}: ${a.type === 'blunt' ? 'blunt' : a.type + "'"}, ${enzB.name}: ${b.type === 'blunt' ? 'blunt' : b.type + "'"})` };
+    if (a.type === 'blunt') return { ok: true, hybrid: enzA.name !== enzB.name, scarDesc: 'Blunt-to-blunt' };
+    if (a.ohSeq === b.ohSeq) {
+      const hybrid = enzA.name !== enzB.name;
+      return { ok: true, hybrid, ohSeq: a.ohSeq, scarDesc: hybrid ? `Compatible ${a.type}' overhang (${a.ohSeq}) — hybrid scar destroys both sites` : `${enzA.name} (${a.ohSeq})` };
+    }
+    return { ok: false, reason: `Incompatible overhangs: ${enzA.name} (${a.ohSeq}) vs ${enzB.name} (${b.ohSeq})` };
+  }
+
+  function runRestrictionCloning() {
+    const diagnostics = [];
+    const tabs = _getOpenTabsWithSeq();
+    const v = _cloningState.vector;
+    const vTab = v.source === 'tab' ? tabs.find(t => t.idx === v.tabIdx) : null;
+    const vSeq = v.source === 'tab' ? (vTab ? vTab.seq : '') : cleanDnaSeq(v.pasteSeq);
+    const vName = v.source === 'tab' ? (vTab ? vTab.name : 'Vector') : (v.pasteName || 'Vector');
+    const vFeats = vTab ? vTab.features : [];
+    if (vSeq.length < 60) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Vector Sequence Missing', detail: 'Select an open plasmid tab or paste a vector sequence (>= 60 bp).' }], primers: [] };
+
+    const e1 = RE_ENZYMES.find(e => e.name === v.enz1);
+    const e2 = v.enz2 ? RE_ENZYMES.find(e => e.name === v.enz2) : e1;
+    if (!e1) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Vector Enzyme Required', detail: 'Choose at least one restriction enzyme to linearize the vector.' }], primers: [] };
+
+    const ins = _cloningState.inserts[0];
+    let iSeq = '', iName = 'Insert', iFeats = [];
+    if (ins.source === 'tab') {
+      const iTab = tabs.find(t => t.idx === ins.tabIdx);
+      if (!iTab) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Insert Source Missing', detail: 'Select a valid insert tab or paste an insert sequence.' }], primers: [] };
+      iName = iTab.name;
+      if (ins.regionMode === 'feature' && iTab.features[ins.featureIdx]) {
+        const f = iTab.features[ins.featureIdx];
+        iSeq = f.end >= f.start ? iTab.seq.slice(f.start - 1, f.end) : iTab.seq.slice(f.start - 1) + iTab.seq.slice(0, f.end);
+        iName = f.name;
+      } else if (ins.regionMode === 'range') {
+        const rs = Math.max(1, Math.min(iTab.seq.length, ins.rangeStart || 1));
+        const re = Math.max(1, Math.min(iTab.seq.length, ins.rangeEnd || iTab.seq.length));
+        iSeq = re >= rs ? iTab.seq.slice(rs - 1, re) : iTab.seq.slice(rs - 1) + iTab.seq.slice(0, re);
+      } else {
+        iSeq = iTab.seq;
+      }
+      iFeats = iTab.features;
+    } else {
+      iSeq = cleanDnaSeq(ins.pasteSeq);
+      iName = ins.pasteName || 'Insert';
+    }
+    if (ins.orientation === -1) iSeq = revComp(iSeq);
+    if (iSeq.length < 18) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Insert Sequence Too Short', detail: 'Provide an insert DNA sequence of at least 18 bp.' }], primers: [] };
+
+    const iE1 = RE_ENZYMES.find(e => e.name === (_cloningState.reInsEnz1 || e1.name)) || e1;
+    const iE2 = RE_ENZYMES.find(e => e.name === (_cloningState.reInsEnz2 || e2.name)) || e2;
+
+    // 1. Validate vector cuts
+    const vSites1 = findCutSites(e1, vSeq, true);
+    const vSites2 = e2.name === e1.name ? vSites1 : findCutSites(e2, vSeq, true);
+    if (vSites1.length === 0) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: `${e1.name} Does Not Cut Vector`, detail: `Vector "${vName}" has 0 ${e1.name} (${e1.seq}) sites.` }], primers: [] };
+    if (vSites2.length === 0) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: `${e2.name} Does Not Cut Vector`, detail: `Vector "${vName}" has 0 ${e2.name} (${e2.seq}) sites.` }], primers: [] };
+    if (vSites1.length > 1) diagnostics.push({ level: 'warn', title: `Multiple ${e1.name} Sites in Vector`, detail: `${vName} has ${vSites1.length} ${e1.name} sites; keeping largest digested backbone.` });
+    if (e2.name !== e1.name && vSites2.length > 1) diagnostics.push({ level: 'warn', title: `Multiple ${e2.name} Sites in Vector`, detail: `${vName} has ${vSites2.length} ${e2.name} sites; keeping largest digested backbone.` });
+
+    // 2. Check junction end compatibility (Vector Right/e1 <-> Insert Left/iE1, Insert Right/iE2 <-> Vector Left/e2)
+    const j1Comp = areRestrictionEndsCompatible(e1, iE1);
+    const j2Comp = areRestrictionEndsCompatible(iE2, e2);
+    if (!j1Comp.ok) diagnostics.push({ level: 'err', title: `Left Junction Incompatible (${e1.name} / ${iE1.name})`, detail: j1Comp.reason });
+    if (!j2Comp.ok) diagnostics.push({ level: 'err', title: `Right Junction Incompatible (${iE2.name} / ${e2.name})`, detail: j2Comp.reason });
+    if (!j1Comp.ok || !j2Comp.ok) return { ok: false, method: 'restriction', diagnostics, primers: [] };
+
+    // 3. Digest vector & extract backbone between e2 (upstream/left of backbone start) and e1 (right/end of backbone)
+    const vEnzNames = e1.name === e2.name ? [e1.name] : [e1.name, e2.name];
+    const vDig = computeRestrictionDigest(vSeq, vEnzNames, true, { dam: false, dcm: false, cpg: false });
+    if (!vDig.fragments.length) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Vector Digest Failed', detail: 'Could not cleave vector.' }], primers: [] };
+    const backboneFrag = [...vDig.fragments].sort((a, b) => b.length - a.length)[0];
+    const backboneSeq = backboneFrag.seq;
+
+    // 4. Prepare insert (PCR with RE tails OR digest existing insert)
+    let insertCore = iSeq;
+    const primersOut = [];
+    const targetTm = _cloningState.reTm || 60;
+    const spacer = GG_SPACERS[0].slice(0, Math.max(3, Math.min(8, _cloningState.reSpacerLen || 6)));
+
+    if (_cloningState.rePrep === 'digest') {
+      const iSites1 = findCutSites(iE1, iSeq, false);
+      const iSites2 = iE2.name === iE1.name ? iSites1 : findCutSites(iE2, iSeq, false);
+      if (iSites1.length === 0 || iSites2.length === 0) {
+        return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Insert Missing Restriction Site', detail: `Insert "${iName}" must contain both ${iE1.name} and ${iE2.name} sites for direct digest (or switch Insert Prep to "PCR with RE site tails").` }], primers: [] };
+      }
+      const p1 = iSites1[0];
+      const p2 = iSites2[iSites2.length - 1];
+      const lo = Math.min(p1, p2), hi = Math.max(p1, p2);
+      if (hi - lo < 12) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Insert Digest Fragment Too Small', detail: 'Sites on insert are too close or identical.' }], primers: [] };
+      insertCore = iSeq.slice(lo, hi);
+    } else {
+      // Check for internal cloning sites inside insert
+      const int1 = findCutSites(iE1, iSeq, false);
+      const int2 = iE2.name === iE1.name ? [] : findCutSites(iE2, iSeq, false);
+      if (int1.length > 0) diagnostics.push({ level: 'warn', title: `Internal ${iE1.name} Site in Insert`, detail: `Insert "${iName}" has ${int1.length} internal ${iE1.name} site(s) — cutting will cleave the insert. Use Codon Optimizer (U) to domesticate silently.` });
+      if (int2.length > 0) diagnostics.push({ level: 'warn', title: `Internal ${iE2.name} Site in Insert`, detail: `Insert "${iName}" has ${int2.length} internal ${iE2.name} site(s) — cutting will cleave the insert.` });
+
+      // Design PCR primers adding 5' spacer + RE site
+      const fa = designAnnealingPrimer(iSeq, targetTm, 16, 35);
+      const ra = designAnnealingPrimer(revComp(iSeq), targetTm, 16, 35);
+      const fFull = spacer + iE1.seq + fa.seq;
+      const rFull = spacer + revComp(iE2.seq) + ra.seq;
+      primersOut.push({
+        name: `${iName.slice(0, 14)}_${iE1.name}_F`, fragName: iName, fragIdx: 1, role: 'F',
+        seq: fFull, annealLen: fa.seq.length, annealTm: fa.tm, fullTm: calcPrimerTm(fFull), gc: calcGcPct(fFull),
+        color: CLONING_COLORS[1],
+        parts: [{ cls: 'cl-seq-spacer', text: spacer }, { cls: 'cl-seq-site', text: iE1.seq }, { cls: 'cl-seq-anneal', text: fa.seq }]
+      });
+      primersOut.push({
+        name: `${iName.slice(0, 14)}_${iE2.name}_R`, fragName: iName, fragIdx: 1, role: 'R',
+        seq: rFull, annealLen: ra.seq.length, annealTm: ra.tm, fullTm: calcPrimerTm(rFull), gc: calcGcPct(rFull),
+        color: CLONING_COLORS[1],
+        parts: [{ cls: 'cl-seq-spacer', text: spacer }, { cls: 'cl-seq-site', text: revComp(iE2.seq) }, { cls: 'cl-seq-anneal', text: ra.seq }]
+      });
+      // After digesting PCR amplicon: keep the post-cut portion of iE1.seq + iSeq + pre-cut portion of iE2.seq
+      const i1Info = getEnzymeStickyInfo(iE1);
+      const i2Info = getEnzymeStickyInfo(iE2);
+      const leftStub = iE1.seq.slice(i1Info.cut5);
+      const rightStub = iE2.seq.slice(0, i2Info.cut5);
+      insertCore = leftStub + iSeq + rightStub;
+    }
+
+    // Warnings for single-enzyme or blunt cloning
+    const isSingleOrBlunt = e1.name === e2.name || (getEnzymeStickyInfo(e1).type === 'blunt' && getEnzymeStickyInfo(e2).type === 'blunt');
+    if (isSingleOrBlunt) {
+      diagnostics.push({ level: 'warn', title: 'Dephosphorylation & Orientation Check Recommended', detail: 'Single-enzyme or blunt-end ligation allows vector self-ligation and bidirectional insertion. Treat digested vector with phosphatase (rSAP/CIP) and screen colony orientation.' });
+    } else {
+      diagnostics.push({ level: 'ok', title: 'Directional Cloning Verified', detail: `${e1.name} (${j1Comp.scarDesc}) + ${e2.name} (${j2Comp.scarDesc}) ensure directional insertion.` });
+    }
+    if (j1Comp.hybrid) diagnostics.push({ level: 'ok', title: `Hybrid Scar at Left Junction (${e1.name}/${iE1.name})`, detail: j1Comp.scarDesc });
+    if (j2Comp.hybrid) diagnostics.push({ level: 'ok', title: `Hybrid Scar at Right Junction (${iE2.name}/${e2.name})`, detail: j2Comp.scarDesc });
+
+    // Assemble circular ligated plasmid: [backboneSeq] + [insertCore]
+    const assembledSeq = backboneSeq + insertCore;
+    const segments = [
+      { name: vName, start: 1, end: backboneSeq.length, length: backboneSeq.length, isVector: true, color: CLONING_COLORS[0] },
+      { name: iName, start: backboneSeq.length + 1, end: assembledSeq.length, length: insertCore.length, isVector: false, color: CLONING_COLORS[1] }
+    ];
+    const junctions = [
+      { badge: j1Comp.hybrid ? `${e1.name}/${iE1.name}` : e1.name, detail: j1Comp.scarDesc },
+      { badge: j2Comp.hybrid ? `${iE2.name}/${e2.name}` : e2.name, detail: j2Comp.scarDesc }
+    ];
+    const remappedFeatures = [
+      ..._remapFeaturesForFragment(backboneFrag, vSeq.length, vFeats),
+      { name: iName, type: 'gene', start: backboneSeq.length + 1, end: assembledSeq.length, direction: 1, color: CLONING_COLORS[1], ...FEATURE_DEFAULTS }
+    ];
+    const junctionMarkers = [
+      { name: junctions[0].badge, position: backboneSeq.length + 1, color: '#dc2626', ...MARKER_DEFAULTS, outerText: junctions[0].badge, innerText: String(backboneSeq.length + 1) },
+      { name: junctions[1].badge, position: 1, color: '#dc2626', ...MARKER_DEFAULTS, outerText: junctions[1].badge, innerText: '1' }
+    ];
+    diagnostics.unshift({ level: 'ok', title: 'Restriction Ligation Valid', detail: `Assembled ${assembledSeq.length.toLocaleString()} bp circular plasmid (${backboneSeq.length.toLocaleString()} bp vector + ${insertCore.length.toLocaleString()} bp insert).` });
+
+    return {
+      ok: true, method: 'restriction', mode: 'design',
+      assembledSeq, segments, junctions, diagnostics,
+      primers: primersOut, features: remappedFeatures, markers: junctionMarkers
+    };
+  }
+
+  function runSdmCloning() {
+    const diagnostics = [];
+    const tabs = _getOpenTabsWithSeq();
+    const v = _cloningState.vector;
+    const vTab = v.source === 'tab' ? tabs.find(t => t.idx === v.tabIdx) : null;
+    const tplSeq = v.source === 'tab' ? (vTab ? vTab.seq : '') : cleanDnaSeq(v.pasteSeq);
+    const tplName = v.source === 'tab' ? (vTab ? vTab.name : 'Template') : (v.pasteName || 'Template');
+    const tplFeats = vTab ? JSON.parse(JSON.stringify(vTab.features)) : [];
+    const tplMarkers = vTab ? JSON.parse(JSON.stringify(vTab.markers || [])) : [];
+    if (tplSeq.length < 80) return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'Template Sequence Required', detail: 'Select an open plasmid tab or paste a circular template sequence (>= 80 bp).' }], primers: [] };
+
+    const sdm = _cloningState.sdm;
+    const n = tplSeq.length;
+    let editStart1, editEnd1, replaceTop, editLabel = '';
+
+    if (sdm.editMode === 'aa') {
+      const f = tplFeats[sdm.featIdx];
+      if (!f) return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'CDS Feature Required', detail: 'Select a CDS/gene feature on the template plasmid (or switch to DNA Edit mode).' }], primers: [] };
+      const m = /^\s*([A-Za-z*])?(\d+)([A-Za-z*])\s*$/.exec(sdm.aaNotation || '');
+      if (!m) return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'Invalid Mutation Notation', detail: 'Enter an amino acid mutation such as K42A, H123*, or 42A.' }], primers: [] };
+      const wtReq = m[1] ? m[1].toUpperCase() : '';
+      const aaPos = parseInt(m[2]);
+      const mutAa = m[3].toUpperCase();
+      if (!AA_TO_CODONS[mutAa]) return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'Unknown Amino Acid', detail: `"${mutAa}" is not a valid 1-letter amino acid code (use A–Y or * for stop).` }], primers: [] };
+
+      const raw = f.end >= f.start ? tplSeq.slice(f.start - 1, f.end) : tplSeq.slice(f.start - 1) + tplSeq.slice(0, f.end);
+      const isRev = f.direction === -1;
+      const coding = isRev ? revComp(raw) : raw;
+      const maxAa = Math.floor(coding.length / 3);
+      if (aaPos < 1 || aaPos > maxAa) return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'Residue Out of Range', detail: `"${f.name}" has ${maxAa} residues (entered #${aaPos}).` }], primers: [] };
+
+      const origCodon = coding.slice((aaPos - 1) * 3, aaPos * 3);
+      const actualWt = CODON_TABLE[origCodon] || '?';
+      if (wtReq && wtReq !== actualWt) {
+        return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'Wild-Type Residue Mismatch', detail: `Position ${aaPos} of "${f.name}" is ${actualWt} (${origCodon}), not ${wtReq}.` }], primers: [] };
+      }
+
+      // Pick best codon for mutAa (fewest nt changes from origCodon, highest E. coli weight)
+      const { weights } = getHostCodonWeights('ecoli');
+      const cands = [...AA_TO_CODONS[mutAa]].sort((a, b) => {
+        const da = (a[0] !== origCodon[0] ? 1 : 0) + (a[1] !== origCodon[1] ? 1 : 0) + (a[2] !== origCodon[2] ? 1 : 0);
+        const db = (b[0] !== origCodon[0] ? 1 : 0) + (b[1] !== origCodon[1] ? 1 : 0) + (b[2] !== origCodon[2] ? 1 : 0);
+        return da - db || (weights[b] || 0) - (weights[a] || 0);
+      });
+      const newCodon = cands.find(c => c !== origCodon) || cands[0];
+      const offset0 = isRev ? (raw.length - aaPos * 3) : ((aaPos - 1) * 3);
+      editStart1 = ((f.start - 1 + offset0) % n) + 1;
+      editEnd1 = ((editStart1 - 1 + 2) % n) + 1;
+      replaceTop = isRev ? revComp(newCodon) : newCodon;
+      editLabel = `${f.name} ${actualWt}${aaPos}${mutAa} (${origCodon}\u2192${newCodon})`;
+      diagnostics.push({
+        level: 'ok',
+        title: `Codon Mutation: ${actualWt}${aaPos}${mutAa} (${mutAa === '*' ? 'Nonsense / Stop' : mutAa === actualWt ? 'Silent' : 'Missense'})`,
+        detail: `${f.name} (${isRev ? 'Rev −' : 'Fwd +'}): ${origCodon} \u2192 ${newCodon} at plasmid bp ${editStart1.toLocaleString()}..${editEnd1.toLocaleString()}`
+      });
+    } else {
+      const s1 = Math.max(1, Math.min(n, parseInt(sdm.dnaStart) || 1));
+      if (sdm.dnaOp === 'ins') {
+        const insDna = cleanDnaSeq(sdm.dnaReplace);
+        if (!insDna.length) return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'Insertion Sequence Empty', detail: 'Enter DNA bases to insert after the chosen position.' }], primers: [] };
+        editStart1 = s1 + 1;
+        editEnd1 = s1; // zero-length slice -> pure insertion after s1
+        replaceTop = insDna;
+        editLabel = `Ins +${insDna.length} bp @${s1}`;
+      } else {
+        const e1 = Math.max(s1, Math.min(n, parseInt(sdm.dnaEnd) || s1));
+        const rep = sdm.dnaOp === 'del' ? '' : cleanDnaSeq(sdm.dnaReplace);
+        if (sdm.dnaOp === 'sub' && !rep.length) return { ok: false, method: 'sdm', diagnostics: [{ level: 'err', title: 'Replacement DNA Empty', detail: 'Enter replacement bases (or select Deletion mode).' }], primers: [] };
+        editStart1 = s1;
+        editEnd1 = e1;
+        replaceTop = rep;
+        editLabel = sdm.dnaOp === 'del' ? `Del ${s1}..${e1} (-${e1 - s1 + 1} bp)` : `Sub ${s1}..${e1} (${rep.length} bp)`;
+      }
+      diagnostics.push({ level: 'ok', title: `DNA Edit: ${editLabel}`, detail: `Modifying template "${tplName}" (${n.toLocaleString()} bp).` });
+    }
+
+    // Build mutated circular plasmid sequence safely
+    const isIns = editEnd1 === editStart1 - 1;
+    const isWrap = !isIns && editStart1 > editEnd1;
+    let prefix, suffix, deletedLen;
+    if (isIns) {
+      prefix = tplSeq.slice(0, editStart1 - 1);
+      suffix = tplSeq.slice(editStart1 - 1);
+      deletedLen = 0;
+    } else if (!isWrap) {
+      prefix = tplSeq.slice(0, editStart1 - 1);
+      suffix = tplSeq.slice(editEnd1);
+      deletedLen = editEnd1 - editStart1 + 1;
+    } else {
+      // Origin-wrapping edit: rotate to clean coordinates
+      prefix = tplSeq.slice(editEnd1, editStart1 - 1);
+      suffix = '';
+      deletedLen = n - prefix.length;
+    }
+    const assembledSeq = prefix + replaceTop + suffix;
+    const delta = assembledSeq.length - n;
+
+    // Circular flanking extraction for primer design
+    const circSlice = (seq, start0, len) => {
+      const L = seq.length;
+      let out = '';
+      for (let i = 0; i < len; i++) out += seq[((start0 + i) % L + L) % L];
+      return out;
+    };
+    const mutPos0 = prefix.length; // 0-based start of replacement in assembledSeq
+    const afterMut0 = mutPos0 + replaceTop.length;
+    const targetTm = sdm.tm || 62;
+    const primersOut = [];
+
+    if (sdm.strategy === 'quikchange') {
+      // Overlapping QuikChange primers centered on mutation (~12-18 bp flanking each side)
+      let flank = 14;
+      while (flank < 22) {
+        const cand = circSlice(assembledSeq, mutPos0 - flank, flank) + replaceTop + circSlice(assembledSeq, afterMut0, flank);
+        if (calcPrimerTm(cand) >= targetTm) break;
+        flank++;
+      }
+      const leftFlank = circSlice(assembledSeq, mutPos0 - flank, flank);
+      const rightFlank = circSlice(assembledSeq, afterMut0, flank);
+      const fwdSeq = leftFlank + replaceTop + rightFlank;
+      const revSeq = revComp(fwdSeq);
+      const annealTm = calcPrimerTm(leftFlank + rightFlank);
+      primersOut.push({
+        name: `SDM_QC_F`, fragName: tplName, fragIdx: 0, role: 'F',
+        seq: fwdSeq, annealLen: leftFlank.length + rightFlank.length, annealTm, fullTm: calcPrimerTm(fwdSeq), gc: calcGcPct(fwdSeq),
+        color: '#ec4899',
+        parts: [{ cls: 'cl-seq-anneal', text: leftFlank }, ...(replaceTop ? [{ cls: 'cl-seq-site', text: replaceTop }] : []), { cls: 'cl-seq-anneal', text: rightFlank }]
+      });
+      primersOut.push({
+        name: `SDM_QC_R`, fragName: tplName, fragIdx: 0, role: 'R',
+        seq: revSeq, annealLen: leftFlank.length + rightFlank.length, annealTm, fullTm: calcPrimerTm(revSeq), gc: calcGcPct(revSeq),
+        color: '#7c3aed',
+        parts: [{ cls: 'cl-seq-anneal', text: revComp(rightFlank) }, ...(replaceTop ? [{ cls: 'cl-seq-site', text: revComp(replaceTop) }] : []), { cls: 'cl-seq-anneal', text: revComp(leftFlank) }]
+      });
+      diagnostics.push({ level: 'ok', title: 'QuikChange Overlapping Primers Designed', detail: `${fwdSeq.length} nt complementary pair centered on edit (${flank} bp each flank, Full Tm ${calcPrimerTm(fwdSeq).toFixed(1)}°C). Digest parental template with DpnI.` });
+    } else {
+      // NEB Q5 Back-to-Back divergent primers (non-overlapping; mutation on 5' end of Fwd)
+      const rightTemplate = circSlice(assembledSeq, afterMut0, 45);
+      const leftTemplate = circSlice(assembledSeq, mutPos0 - 45, 45);
+      const fa = designAnnealingPrimer(rightTemplate, targetTm, 16, 35);
+      const ra = designAnnealingPrimer(revComp(leftTemplate), targetTm, 16, 35);
+      const fwdSeq = replaceTop + fa.seq;
+      const revSeq = ra.seq;
+      primersOut.push({
+        name: `SDM_Q5_F`, fragName: tplName, fragIdx: 0, role: 'F',
+        seq: fwdSeq, annealLen: fa.seq.length, annealTm: fa.tm, fullTm: calcPrimerTm(fwdSeq), gc: calcGcPct(fwdSeq),
+        color: '#ec4899',
+        parts: [...(replaceTop ? [{ cls: 'cl-seq-site', text: replaceTop }] : []), { cls: 'cl-seq-anneal', text: fa.seq }]
+      });
+      primersOut.push({
+        name: `SDM_Q5_R`, fragName: tplName, fragIdx: 0, role: 'R',
+        seq: revSeq, annealLen: ra.seq.length, annealTm: ra.tm, fullTm: calcPrimerTm(revSeq), gc: calcGcPct(revSeq),
+        color: '#7c3aed',
+        parts: [{ cls: 'cl-seq-anneal', text: revSeq }]
+      });
+      diagnostics.push({ level: 'ok', title: 'Q5 Back-to-Back Primers Designed', detail: `Non-overlapping exponential amplification pair (Fwd anneal ${fa.tm.toFixed(1)}°C, Rev anneal ${ra.tm.toFixed(1)}°C). Treat with KLD (Kinase + Ligase + DpnI).` });
+    }
+
+    // Remap features & markers for indel delta
+    const remapPos = p => {
+      if (isWrap) return Math.max(1, Math.min(assembledSeq.length, p));
+      if (p > editEnd1) return Math.max(1, Math.min(assembledSeq.length, p + delta));
+      return Math.max(1, Math.min(assembledSeq.length, p));
+    };
+    const remappedFeatures = tplFeats.map(f => ({ ...f, start: remapPos(f.start), end: remapPos(f.end) }));
+    const remappedMarkers = [
+      ...tplMarkers.map(m => ({ ...m, position: remapPos(m.position) })),
+      { name: editLabel.slice(0, 28), position: mutPos0 + 1, color: '#ec4899', ...MARKER_DEFAULTS, outerText: editLabel.slice(0, 28), innerText: String(mutPos0 + 1) }
+    ];
+
+    const segments = [
+      { name: tplName, start: 1, end: assembledSeq.length, length: assembledSeq.length, isVector: true, color: CLONING_COLORS[0] }
+    ];
+    const junctions = [{ badge: editLabel.slice(0, 18), detail: editLabel }];
+
+    return {
+      ok: true, method: 'sdm', mode: 'design', sdmStrategy: sdm.strategy,
+      assembledSeq, segments, junctions, diagnostics,
+      primers: primersOut, features: remappedFeatures, markers: remappedMarkers
+    };
+  }
+
+  // Render Fragment Builder UI (Vector + Inserts, Restriction Cloning, or SDM)
   function _renderCloningBuilder() {
     const tabs = _getOpenTabsWithSeq();
+    const method = _cloningState.method;
     const isTest = _cloningState.mode === 'test';
-    const isGG = _cloningState.method === 'goldengate';
+    const isGG = method === 'goldengate';
+    const isRE = method === 'restriction';
+    const isSDM = method === 'sdm';
     const v = _cloningState.vector;
+
+    // Show/hide mode toggle & Add Insert button appropriately
+    const modeToggle = $('cloning-mode-toggle');
+    if (modeToggle) modeToggle.style.display = (isRE || isSDM) ? 'none' : '';
+    const addInsBtn = $('cl-add-insert-btn');
+    if (addInsBtn) addInsBtn.style.display = (isRE || isSDM) ? 'none' : '';
 
     // Ensure tabIdx points to a valid tab if source === 'tab'
     if (v.source === 'tab' && tabs.length > 0 && !tabs.some(t => t.idx === v.tabIdx)) {
@@ -12730,6 +13116,140 @@
     }
     const vTab = tabs.find(t => t.idx === v.tabIdx) || null;
     const vSeq = v.source === 'tab' ? (vTab ? vTab.seq : '') : cleanDnaSeq(v.pasteSeq);
+
+    // --- SDM Builder View ---
+    if (isSDM) {
+      const sdm = _cloningState.sdm;
+      const cdsList = (vTab ? vTab.features : []).map((f, idx) => ({ f, idx }))
+        .filter(({ f }) => (f.end >= f.start ? f.end - f.start + 1 : vSeq.length - f.start + 1 + f.end) >= 9);
+      if (sdm.editMode === 'aa' && cdsList.length > 0 && !cdsList.some(x => x.idx === sdm.featIdx)) {
+        sdm.featIdx = (cdsList.find(x => x.f.type === 'gene' || x.f.type === 'resistance') || cdsList[0]).idx;
+      }
+      clFragmentsList.innerHTML = `<div class="cl-frag-card is-vector">
+        <div class="cl-frag-head">
+          <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:${CLONING_COLORS[0]}"></span>Template Plasmid</span>
+          <span class="cl-frag-hint">${vSeq.length ? vSeq.length.toLocaleString() + ' bp' : 'No sequence'}</span>
+        </div>
+        <div class="cl-frag-row">
+          <div>
+            <label>Source</label>
+            <select id="cl-v-source">
+              <option value="tab" ${v.source === 'tab' ? 'selected' : ''} ${tabs.length === 0 ? 'disabled' : ''}>Open plasmid tab</option>
+              <option value="paste" ${v.source === 'paste' ? 'selected' : ''}>Paste DNA sequence</option>
+            </select>
+          </div>
+          ${v.source === 'tab' ? `<div>
+            <label>Plasmid</label>
+            <select id="cl-v-tab">${tabs.map(t => `<option value="${t.idx}" ${t.idx === v.tabIdx ? 'selected' : ''}>${escHtml(t.name)} (${t.seq.length.toLocaleString()} bp)</option>`).join('')}</select>
+          </div>` : `<div><label>Name</label><input type="text" id="cl-v-pname" value="${escHtml(v.pasteName)}" maxlength="40"></div>`}
+        </div>
+        ${v.source === 'paste' ? `<div><label>Template Sequence (5&prime;&rarr;3&prime;)</label><textarea id="cl-v-pseq" rows="2">${escHtml(v.pasteSeq)}</textarea></div>` : ''}
+      </div>
+      <div class="cl-frag-card">
+        <div class="cl-frag-head">
+          <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:#ec4899"></span>Target Mutation</span>
+        </div>
+        <div class="cl-frag-row">
+          <div>
+            <label>Edit Mode</label>
+            <select id="cl-sdm-mode">
+              <option value="aa" ${sdm.editMode === 'aa' ? 'selected' : ''} ${cdsList.length === 0 ? 'disabled' : ''}>Amino Acid / Codon (in CDS)</option>
+              <option value="dna" ${sdm.editMode === 'dna' ? 'selected' : ''}>Direct DNA Edit (Sub / Ins / Del)</option>
+            </select>
+          </div>
+          ${sdm.editMode === 'aa' && cdsList.length > 0 ? `<div>
+            <label>Target CDS</label>
+            <select id="cl-sdm-feat">${cdsList.map(({ f, idx }) => `<option value="${idx}" ${idx === sdm.featIdx ? 'selected' : ''}>${escHtml(f.name)} (${f.start}..${f.end})</option>`).join('')}</select>
+          </div>` : `<div>
+            <label>Operation</label>
+            <select id="cl-sdm-dnaop">
+              <option value="sub" ${sdm.dnaOp === 'sub' ? 'selected' : ''}>Substitute bases</option>
+              <option value="ins" ${sdm.dnaOp === 'ins' ? 'selected' : ''}>Insert bases after pos</option>
+              <option value="del" ${sdm.dnaOp === 'del' ? 'selected' : ''}>Delete range</option>
+            </select>
+          </div>`}
+        </div>
+        ${sdm.editMode === 'aa' && cdsList.length > 0 ? `<div>
+          <label>Mutation Notation <span style="font-weight:400">(e.g. K42A, H123*, or 42A)</span></label>
+          <input type="text" id="cl-sdm-aa" value="${escHtml(sdm.aaNotation)}" placeholder="e.g. K42A" style="font-family:'SF Mono',monospace">
+        </div>` : `
+          <div class="cl-frag-row">
+            <div><label>${sdm.dnaOp === 'ins' ? 'Insert After (bp)' : 'Start (bp)'}</label><input type="number" id="cl-sdm-start" min="1" max="${Math.max(1, vSeq.length)}" value="${sdm.dnaStart}"></div>
+            ${sdm.dnaOp !== 'ins' ? `<div><label>End (bp)</label><input type="number" id="cl-sdm-end" min="1" max="${Math.max(1, vSeq.length)}" value="${sdm.dnaEnd}"></div>` : ''}
+          </div>
+          ${sdm.dnaOp !== 'del' ? `<div><label>${sdm.dnaOp === 'ins' ? 'DNA to Insert (5&prime;&rarr;3&prime;)' : 'Replacement DNA (5&prime;&rarr;3&prime;)'}</label><input type="text" id="cl-sdm-rep" value="${escHtml(sdm.dnaReplace)}" placeholder="e.g. GCG" style="font-family:'SF Mono',monospace"></div>` : ''}
+        `}
+      </div>`;
+      clCopyDesignedBtn.style.display = 'none';
+      clGgOverhangsWrap.style.display = 'none';
+      return;
+    }
+
+    // --- Classic Restriction Cloning Builder View ---
+    if (isRE) {
+      let vEnzOpts = '<option value="">None</option>';
+      let firstSingle = '';
+      if (vSeq.length > 0) {
+        RE_ENZYMES.forEach(e => {
+          const sites = findCutSites(e, vSeq, true);
+          if (sites.length > 0 && sites.length <= 4) {
+            if (sites.length === 1 && !firstSingle) firstSingle = e.name;
+            vEnzOpts += `<option value="${escHtml(e.name)}">${escHtml(e.name)} (${sites.length} cut${sites.length > 1 ? 's' : ''})</option>`;
+          }
+        });
+      }
+      if (!v.enz1 && firstSingle) v.enz1 = firstSingle;
+      const allEnzOpts = '<option value="">Match vector</option>' + RE_ENZYMES.filter(e => e.seq.length >= 6).map(e => `<option value="${escHtml(e.name)}">${escHtml(e.name)} (${e.seq})</option>`).join('');
+      const ins = _cloningState.inserts[0];
+      if (ins.source === 'tab' && tabs.length > 0 && !tabs.some(t => t.idx === ins.tabIdx)) ins.tabIdx = tabs[0].idx;
+      const iTab = tabs.find(t => t.idx === ins.tabIdx) || null;
+
+      clFragmentsList.innerHTML = `<div class="cl-frag-card is-vector">
+        <div class="cl-frag-head">
+          <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:${CLONING_COLORS[0]}"></span>Vector Backbone</span>
+          <span class="cl-frag-hint">${vSeq.length ? vSeq.length.toLocaleString() + ' bp' : 'No sequence'}</span>
+        </div>
+        <div class="cl-frag-row">
+          <div><label>Source</label><select id="cl-v-source"><option value="tab" ${v.source === 'tab' ? 'selected' : ''} ${tabs.length === 0 ? 'disabled' : ''}>Open plasmid tab</option><option value="paste" ${v.source === 'paste' ? 'selected' : ''}>Paste DNA sequence</option></select></div>
+          ${v.source === 'tab' ? `<div><label>Plasmid</label><select id="cl-v-tab">${tabs.map(t => `<option value="${t.idx}" ${t.idx === v.tabIdx ? 'selected' : ''}>${escHtml(t.name)} (${t.seq.length.toLocaleString()} bp)</option>`).join('')}</select></div>` : `<div><label>Name</label><input type="text" id="cl-v-pname" value="${escHtml(v.pasteName)}" maxlength="40"></div>`}
+        </div>
+        ${v.source === 'paste' ? `<div><label>Vector Sequence</label><textarea id="cl-v-pseq" rows="2">${escHtml(v.pasteSeq)}</textarea></div>` : ''}
+        <div class="cl-frag-row">
+          <div><label>Vector 5&prime; Enzyme</label><select id="cl-v-enz1">${vEnzOpts}</select></div>
+          <div><label>Vector 3&prime; Enzyme (opt.)</label><select id="cl-v-enz2">${vEnzOpts}</select></div>
+        </div>
+      </div>
+      <div class="cl-frag-card" data-ins-idx="0">
+        <div class="cl-frag-head">
+          <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:${CLONING_COLORS[1]}"></span>Insert Fragment</span>
+        </div>
+        <div class="cl-frag-row">
+          <div><label>Source</label><select class="cl-i-source" data-i="0"><option value="paste" ${ins.source === 'paste' ? 'selected' : ''}>Paste DNA sequence</option><option value="tab" ${ins.source === 'tab' ? 'selected' : ''} ${tabs.length === 0 ? 'disabled' : ''}>Open plasmid tab</option></select></div>
+          <div><label>Orientation</label><select class="cl-i-orient" data-i="0"><option value="1" ${ins.orientation === 1 ? 'selected' : ''}>Forward (5&prime;&rarr;3&prime;)</option><option value="-1" ${ins.orientation === -1 ? 'selected' : ''}>RevComp (3&prime;&rarr;5&prime;)</option></select></div>
+        </div>
+        ${ins.source === 'paste' ? `
+          <div><label>Insert Name</label><input type="text" class="cl-i-pname" data-i="0" value="${escHtml(ins.pasteName)}" maxlength="40"></div>
+          <div><label>Insert Sequence (5&prime;&rarr;3&prime;)</label><textarea class="cl-i-pseq" data-i="0" rows="2" placeholder="Paste insert DNA sequence...">${escHtml(ins.pasteSeq)}</textarea></div>
+        ` : `
+          <div class="cl-frag-row">
+            <div><label>Source Plasmid</label><select class="cl-i-tab" data-i="0">${tabs.map(t => `<option value="${t.idx}" ${t.idx === ins.tabIdx ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}</select></div>
+            <div><label>Region</label><select class="cl-i-reg" data-i="0"><option value="full" ${ins.regionMode === 'full' ? 'selected' : ''}>Full</option>${iTab && iTab.features.length ? `<option value="feature" ${ins.regionMode === 'feature' ? 'selected' : ''}>By Feature</option>` : ''}<option value="range" ${ins.regionMode === 'range' ? 'selected' : ''}>Range</option></select></div>
+          </div>
+          ${ins.regionMode === 'feature' && iTab && iTab.features.length ? `<div><label>Feature</label><select class="cl-i-feat" data-i="0">${iTab.features.map((f, fi) => `<option value="${fi}" ${fi === ins.featureIdx ? 'selected' : ''}>${escHtml(f.name)} (${f.start}..${f.end})</option>`).join('')}</select></div>` : ''}
+        `}
+        <div class="cl-frag-row">
+          <div><label>Insert 5&prime; Enzyme <small>(compat. OK)</small></label><select id="cl-re-ienz1">${allEnzOpts}</select></div>
+          <div><label>Insert 3&prime; Enzyme <small>(compat. OK)</small></label><select id="cl-re-ienz2">${allEnzOpts}</select></div>
+        </div>
+      </div>`;
+      if ($('cl-v-enz1')) $('cl-v-enz1').value = v.enz1 || '';
+      if ($('cl-v-enz2')) $('cl-v-enz2').value = v.enz2 || '';
+      if ($('cl-re-ienz1')) $('cl-re-ienz1').value = _cloningState.reInsEnz1 || '';
+      if ($('cl-re-ienz2')) $('cl-re-ienz2').value = _cloningState.reInsEnz2 || '';
+      clCopyDesignedBtn.style.display = 'none';
+      clGgOverhangsWrap.style.display = 'none';
+      return;
+    }
 
     // Build enzyme options for vector restriction digest linearization
     let vEnzOpts = '<option value="">None</option>';
@@ -12915,26 +13435,31 @@
   }
 
   function runCloningAssembly() {
-    const res = _resolveCloningFragments();
-    if (res.error) {
-      _cloningState.lastResult = { ok: false, diagnostics: [{ level: 'err', title: 'Configuration Error', detail: res.error }], primers: [] };
-      _renderCloningResults(_cloningState.lastResult);
-      return;
-    }
-
     let result;
-    if (_cloningState.method === 'hifi') {
-      result = _cloningState.mode === 'design' ? runHiFiDesign(res.frags) : runHiFiTest(res.frags);
+    if (_cloningState.method === 'restriction') {
+      result = runRestrictionCloning();
+    } else if (_cloningState.method === 'sdm') {
+      result = runSdmCloning();
     } else {
-      result = _cloningState.mode === 'design' ? runGoldenGateDesign(res.frags) : runGoldenGateTest(res.frags);
+      const res = _resolveCloningFragments();
+      if (res.error) {
+        _cloningState.lastResult = { ok: false, diagnostics: [{ level: 'err', title: 'Configuration Error', detail: res.error }], primers: [] };
+        _renderCloningResults(_cloningState.lastResult);
+        return;
+      }
+      if (_cloningState.method === 'hifi') {
+        result = _cloningState.mode === 'design' ? runHiFiDesign(res.frags) : runHiFiTest(res.frags);
+      } else {
+        result = _cloningState.mode === 'design' ? runGoldenGateDesign(res.frags) : runGoldenGateTest(res.frags);
+      }
     }
     _cloningState.lastResult = result;
-    if (_cloningState.mode === 'design' && result.ok && result.primers) {
+    if (_cloningState.mode === 'design' && result.ok && result.primers && (_cloningState.method === 'hifi' || _cloningState.method === 'goldengate')) {
       _cloningState.lastDesignedPrimers = result.primers;
     }
     _renderCloningResults(result);
     _renderGgOverhangInputs();
-    clCopyDesignedBtn.style.display = _cloningState.mode === 'test' && _cloningState.lastDesignedPrimers ? '' : 'none';
+    clCopyDesignedBtn.style.display = (_cloningState.method === 'hifi' || _cloningState.method === 'goldengate') && _cloningState.mode === 'test' && _cloningState.lastDesignedPrimers ? '' : 'none';
   }
 
   function openAssembledPlasmidInNewTab() {
@@ -13007,12 +13532,20 @@
       });
       $('cloning-hifi-params').style.display = _cloningState.method === 'hifi' ? '' : 'none';
       $('cloning-gg-params').style.display = _cloningState.method === 'goldengate' ? '' : 'none';
+      if ($('cloning-re-params')) $('cloning-re-params').style.display = _cloningState.method === 'restriction' ? '' : 'none';
+      if ($('cloning-sdm-params')) $('cloning-sdm-params').style.display = _cloningState.method === 'sdm' ? '' : 'none';
       _cloningState.lastResult = null;
       _cloningState.lastDesignedPrimers = null;
       _renderCloningBuilder();
       _renderCloningResults(null);
     });
   });
+
+  $('cl-re-prep')?.addEventListener('change', e => { _cloningState.rePrep = e.target.value; });
+  $('cl-re-tm')?.addEventListener('change', e => { _cloningState.reTm = parseFloat(e.target.value) || 60; });
+  $('cl-re-spacer')?.addEventListener('change', e => { _cloningState.reSpacerLen = parseInt(e.target.value) || 6; });
+  $('cl-sdm-strategy')?.addEventListener('change', e => { _cloningState.sdm.strategy = e.target.value; });
+  $('cl-sdm-tm')?.addEventListener('change', e => { _cloningState.sdm.tm = parseFloat(e.target.value) || 62; });
 
   $('cloning-mode-toggle')?.querySelectorAll('button').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -13058,6 +13591,11 @@
     if (t.id === 'cl-v-del') { v.deleteEnd = parseInt(t.value) || 0; return; }
     if (t.id === 'cl-v-enz1') { v.enz1 = t.value; return; }
     if (t.id === 'cl-v-enz2') { v.enz2 = t.value; return; }
+    if (t.id === 'cl-re-ienz1') { _cloningState.reInsEnz1 = t.value; return; }
+    if (t.id === 'cl-re-ienz2') { _cloningState.reInsEnz2 = t.value; return; }
+    if (t.id === 'cl-sdm-mode') { _cloningState.sdm.editMode = t.value; _renderCloningBuilder(); return; }
+    if (t.id === 'cl-sdm-feat') { _cloningState.sdm.featIdx = parseInt(t.value) || 0; return; }
+    if (t.id === 'cl-sdm-dnaop') { _cloningState.sdm.dnaOp = t.value; _renderCloningBuilder(); return; }
     if (t.classList.contains('cl-pick-saved')) {
       const pIdx = parseInt(t.value);
       if (isNaN(pIdx)) return;
@@ -13103,6 +13641,10 @@
     else if (t.id === 'cl-v-urev') v.userRev = t.value;
     else if (t.id === 'cl-v-pos') v.insertPos = parseInt(t.value) || 1;
     else if (t.id === 'cl-v-del') v.deleteEnd = parseInt(t.value) || 0;
+    else if (t.id === 'cl-sdm-aa') _cloningState.sdm.aaNotation = t.value;
+    else if (t.id === 'cl-sdm-start') _cloningState.sdm.dnaStart = parseInt(t.value) || 1;
+    else if (t.id === 'cl-sdm-end') _cloningState.sdm.dnaEnd = parseInt(t.value) || 1;
+    else if (t.id === 'cl-sdm-rep') _cloningState.sdm.dnaReplace = t.value;
     else {
       const ii = parseInt(t.dataset.i);
       if (!isNaN(ii) && _cloningState.inserts[ii]) {
