@@ -188,6 +188,10 @@
           <div class="color-row" id="color-picker"></div>
           <div id="add-error" class="error-msg" style="display:none"></div>
           <button class="btn-primary" id="add-feature-btn">Add Feature</button>
+          <div class="re-divider"><span>or</span></div>
+          <button class="btn-secondary" id="open-annotate-btn" title="Scan for open reading frames (6-frame ORFs) and auto-detect common biological features">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>Find ORFs &amp; Auto-Annotate
+          </button>
         </div>
       </div>
       <div id="feature-search-wrap" class="feature-search" style="display:none">
@@ -1653,6 +1657,112 @@
                 <tbody id="codon-add-tbody"></tbody>
               </table>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- ORF Finder & Auto-Annotate Common Features Modal -->
+  <div id="annotate-modal" class="modal-overlay cloning-modal-overlay" role="dialog" aria-modal="true" aria-label="ORF Finder & Auto-Annotate">
+    <div class="modal-card codon-modal-card">
+      <div class="digest-modal-header">
+        <div class="digest-modal-title">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <div>
+            <h2>ORF Finder &amp; Auto-Annotate</h2>
+            <span class="digest-subtitle">Detect common plasmid features and 6-frame open reading frames automatically</span>
+          </div>
+        </div>
+        <div class="digest-header-actions">
+          <div class="dir-toggle cloning-method-toggle" id="ann-tab-toggle" role="tablist">
+            <button class="active" data-atab="common" role="tab" aria-selected="true">Auto-Annotate</button>
+            <button data-atab="orf" role="tab" aria-selected="false">ORF Finder (6-Frame)</button>
+          </div>
+          <button id="ann-close" class="digest-close-btn" aria-label="Close">&times;</button>
+        </div>
+      </div>
+
+      <!-- Tab 1: Auto-Annotate Common Features -->
+      <div class="codon-pane active" id="ann-pane-common">
+        <div class="codon-silent-toolbar">
+          <label class="codon-chk">Min Identity
+            <select id="ann-min-id" style="width:auto;margin:0;padding:4px 7px;font-size:12px">
+              <option value="100">100% (Exact)</option>
+              <option value="95" selected>&ge;95% (Recommended)</option>
+              <option value="90">&ge;90% (Relaxed)</option>
+            </select>
+          </label>
+          <label class="codon-chk"><input type="checkbox" id="ann-primers-to-tab" checked> Add matched primer sites to Primers tab</label>
+          <span id="ann-common-summary" style="margin-left:auto;font-size:11.5px;color:var(--text-muted)"></span>
+        </div>
+        <div class="codon-section-card" style="flex:1;min-height:0">
+          <div class="codon-card-head">
+            <span>Detected Common Features</span>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn-sm btn-secondary" id="ann-common-sel-new">Select New</button>
+              <button type="button" class="btn-sm btn-secondary" id="ann-common-sel-none">None</button>
+              <button type="button" class="btn-sm btn-primary" id="ann-common-apply-btn">Add Selected</button>
+            </div>
+          </div>
+          <div class="codon-table-wrap" style="max-height:none;flex:1">
+            <table class="digest-table">
+              <thead>
+                <tr>
+                  <th style="width:28px"></th>
+                  <th>Feature</th>
+                  <th>Type</th>
+                  <th>Coordinates</th>
+                  <th>Strand</th>
+                  <th>Length</th>
+                  <th>Match</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="ann-common-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 6-Frame ORF Finder -->
+      <div class="codon-pane" id="ann-pane-orf">
+        <div class="codon-silent-toolbar">
+          <label class="codon-chk">Min Length (aa)
+            <input type="number" id="ann-orf-min-aa" value="100" min="20" max="1000" style="width:70px;margin:0;padding:4px 7px;font-size:12px">
+          </label>
+          <label class="codon-chk">Start Codons
+            <select id="ann-orf-starts" style="width:auto;margin:0;padding:4px 7px;font-size:12px">
+              <option value="atg" selected>ATG only</option>
+              <option value="bacterial">ATG, GTG, TTG (Bacterial)</option>
+            </select>
+          </label>
+          <label class="codon-chk"><input type="checkbox" id="ann-orf-nested"> Include nested ORFs</label>
+          <span id="ann-orf-summary" style="margin-left:auto;font-size:11.5px;color:var(--text-muted)"></span>
+        </div>
+        <div class="codon-section-card" style="flex:1;min-height:0">
+          <div class="codon-card-head">
+            <span>Candidate Open Reading Frames</span>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn-sm btn-secondary" id="ann-orf-sel-all">Select All</button>
+              <button type="button" class="btn-sm btn-secondary" id="ann-orf-sel-none">None</button>
+              <button type="button" class="btn-sm btn-primary" id="ann-orf-apply-btn">Add Selected ORFs</button>
+            </div>
+          </div>
+          <div class="codon-table-wrap" style="max-height:none;flex:1">
+            <table class="digest-table">
+              <thead>
+                <tr>
+                  <th style="width:28px"></th>
+                  <th>ORF Name</th>
+                  <th>Frame</th>
+                  <th>Coordinates</th>
+                  <th>Length</th>
+                  <th>MW / pI</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="ann-orf-tbody"></tbody>
+            </table>
           </div>
         </div>
       </div>

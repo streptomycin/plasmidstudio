@@ -8201,6 +8201,7 @@
     if ($('digest-modal')?.classList.contains('open')) return;
     if ($('cloning-modal')?.classList.contains('open')) return;
     if ($('codon-modal')?.classList.contains('open')) return;
+    if ($('annotate-modal')?.classList.contains('open')) return;
 
     // --- Sidebar list keyboard navigation ---
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -8515,6 +8516,7 @@
     if ($('digest-modal')?.classList.contains('open') && typeof closeDigestModal === 'function') closeDigestModal();
     if ($('cloning-modal')?.classList.contains('open') && typeof closeCloningModal === 'function') closeCloningModal();
     if ($('codon-modal')?.classList.contains('open') && typeof closeCodonModal === 'function') closeCodonModal();
+    if ($('annotate-modal')?.classList.contains('open') && typeof closeAnnotateModal === 'function') closeAnnotateModal();
     activeProjectIdx = idx;
     restoreState(projects[idx].state);
     undoStack = projects[idx].undoStack ? [...projects[idx].undoStack] : [];
@@ -14696,6 +14698,428 @@
   $('seq-sel-clear')?.addEventListener('click', () => {
     _seqViewState.selAnchor = -1; _seqViewState.selStart = -1; _seqViewState.selEnd = -1;
     _renderSequenceView(false);
+  });
+
+  // =========================================================================
+  // --- ORF Finder (6-Frame) & Auto-Annotate Common Features ---
+  // =========================================================================
+  const COMMON_FEATURES_DB = [
+    // Antibiotic resistances
+    { name:'AmpR', type:'resistance', seq:'ATGAGTATTCAACATTTCCGTGTCGCCCTTATTCCCTTTTTTGCGGCATTTTGCCTTCCTGTTTTTGCTCACCCAGAAACGCTGGTGAAAGTAAAAGATGCTGAAGATCAGTTGGGTGCACGAGTGGGTTACATCGAACTGGATCTCAACAGCGGTAAGATCCTTGAGAGTTTTCGCCCCGAAGAACGTTTTCCAATGATGAGCACTTTTAAAGTTCTGCTATGTGGCGCGGTATTATCCCGTATTGACGCCGGGCAAGAGCAACTCGGTCGCCGCATACACTATTCTCAGAATGACTTGGTTGAGTACTCACCAGTCACAGAAAAGCATCTTACGGATGGCATGACAGTAAGAGAATTATGCAGTGCTGCCATAACCATGAGTGATAACACTGCGGCCAACTTACTTCTGACAACGATCGGAGGACCGAAGGAGCTAACCGCTTTTTTGCACAACATGGGGGATCATGTAACTCGCCTTGATCGTTGGGAACCGGAGCTGAATGAAGCCATACCAAACGACGAGCGTGACACCACGATGCCTGTAGCAATGGCAACAACGTTGCGCAAACTATTAACTGGCGAACTACTTACTCTAGCTTCCCGGCAACAATTAATAGACTGGATGGAGGCGGATAAAGTTGCAGGACCACTTCTGCGCTCGGCCCTTCCGGCTGGCTGGTTTATTGCTGATAAATCTGGAGCCGGTGAGCGTGGGTCTCGCGGTATCATTGCAGCACTGGGGCCAGATGGTAAGCCCTCCCGTATCGTAGTTATCTACACGACGGGGAGTCAGGCAACTATGGATGAACGAAATAGACAGATCGCTGAGATAGGTGCCTCACTGATTAAGCATTGGTAA' },
+    { name:'KanR', type:'resistance', seq:'ATGAGCCATATTCAACGGGAAACGTCTTGCTCTAGGCCGCGATTAAATTCCAACATGGATGCTGATTTATATGGGTATAAATGGGCTCGCGATAATGTCGGGCAATCAGGTGCGACAATCTATCGATTGTATGGGAAGCCCGATGCGCCAGAGTTGTTTCTGAAACATGGCAAAGGTAGCGTTGCCAATGATGTTACAGATGAGATGGTCAGACTAAACTGGCTGACGGAATTTATGCCTCTTCCGACCATCAAGCATTTTATCCGTACTCCTGATGATGCATGGTTACTCACCACTGCGATCCCCGGGAAAACAGCATTCCAGGTATTAGAAGAATATCCTGATTCAGGTGAAAATATTGTTGATGCGCTGGCAGTGTTCCTGCGCCGGTTGCATTCGATTCCTGTTTGTAATTGTCCTTTTAACAGCGATCGCGTATTTCGTCTCGCTCAGGCGCAATCACGAATGAATAACGGTTTGGTTGATGCGAGTGATTTTGATGACGAGCGTAATGGCTGGCCTGTTGAACAAGTCTGGAAAGAAATGCATAAACTTTTGCCATTCTCACCGGATTCAGTCGTCACTCATGGTGATTTCTCACTTGATAACCTTATTTTTGACGAGGGGAAATTAATAGGTTGTATTGATGTTGGACGAGTCGGAATCGCAGACCGATACCAGGATCTTGCCATCCTATGGAACTGCCTCGGTGAGTTTTCTCCTTCATTACAGAAACGGCTTTTTCAAAAATATGGTATTGATAATCCTGATATGAATAAATTGCAGTTTCATTTGATGCTCGATGAGTTTTTCTAA' },
+    { name:'CmR', type:'resistance', seq:'ATGGAGAAAAAAATCACTGGATATACCACCGTTGATATATCCCAATGGCATCGTAAAGAACATTTTGAGGCATTTCAGTCAGTTGCTCAATGTACCTATAACCAGACCGTTCAGCTGGATATTACGGCCTTTTTAAAGACCGTAAAGAAAAATAAGCACAAGTTTTATCCGGCCTTTATTCACATTCTTGCCCGCCTGATGAATGCTCATCCGGAATTCCGTATGGCAATGAAAGACGGTGAGCTGGTGATATGGGATAGTGTTCACCCTTGTTACACCGTTTTCCATGAGCAAACTGAAACGTTTTCATCGCTCTGGAGTGAATACCACGACGATTTCCGGCAGTTTCTACACATATATTCGCAAGATGTGGCGTGTTACGGTGAAAACCTGGCCTATTTCCCTAAAGGGTTTATTGAGAATATGTTTTTCGTCTCAGCCAATCCCTGGGTGAGTTTCACCAGTTTTGATTTAAACGTGGCCAATATGGACAACTTCTTCGCCCCCGTTTTCACCATGGGCAAATATTATACGCAAGGCGACAAGGTGCTGATGCCGCTGGCGATTCAGGTTCATCATGCCGTTTGTGATGGCTTCCATGTCGGCAGAATGCTTAATGAATTACAACAGTACTGCGATGAGTGGCAGGGGGGG' },
+    // Origins of replication
+    { name:'ColE1 / pUC ori', type:'origin', seq:'TTGAGATCCTTTTTTTCTGCGCGTAATCTGCTGCTTGCAAACAAAAAAACCACCGCTACCAGCGGTGGTTTGTTTGCCGGATCAAGAGCTACCAACTCTTTTTCCGAAGGTAACTGGCTTCAGCAGAGCGCAGATACCAAATACTGTTCTTCTAGTGTAGCCGTAGTTAGGCCACCACTTCAAGAACTCTGTAGCACCGCCTACATACCTCGCTCTGCTAATCCTGTTACCAGTGGCTGCTGCCAGTGGCGATAAGTCGTGTCTTACCGGGTTGGACTCAAGACGATAGTTACCGGATAAGGCGCAGCGGTCGGGCTGAACGGGGGGTTCGTGCACACAGCCCAGCTTGGAGCGAACGACCTACACCGAACTGAGATACCTACAGCGTGAGCTATGAGAAAGCGCCACGCTTCCCGAAGGGAGAAAGGCGGACAGGTATCCGGTAAGCGGCAGGGTCGGAACAGGAGAGCGCACGAGGGAGCTTCCAGGGGGAAACGCCTGGTATCTTTATAGTCCTGTCGGGTTTCGCCACCTCTGACTTGAGCGTCGATTTTTGTGATGCTCGTCAGGGGGGCGGAGCCTATGGAAA' },
+    { name:'f1 ori', type:'origin', seq:'ACGCGCCCTGTAGCGGCGCATTAAGCGCGGCGGGTGTGGTGGTTACGCGCAGCGTGACCGCTACACTTGCCAGCGCCCTAGCGCCCGCTCCTTTCGCTTTCTTCCCTTCCTTTCTCGCCACGTTCGCCGGCTTTCCCCGTCAAGCTCTAAATCGGGGGCTCCCTTTAGGGTTCCGATTTAGTGCTTTACGGCACCTCGACCCCAAAAAACTTGATTTGGGTGATGGTTCACGTAGTGGGCCATCGCCCTGATAGACGGTTTTTCGCCCTTTGACGTTGGAGTCCACGTTCTTTAATAGTGGACTCTTGTTCCAAACTGGAACAACACTCAACTCTATCTCGGGCTATTCTTTTGATTTATAAGGGATTTTGCCGATTTCGGTCTATTGGTTAAAAAATGAGCTGATTTAACAAAAATTTAACGCGAATTTTAACAAAATATTAACGTTTACAATTT' },
+    // Promoters
+    { name:'AmpR promoter', type:'promoter', seq:'CGCGGAACCCCTATTTGTTTATTTTTCTAAATACATTCAAATATGTATCCGCTCATGAGACAATAACCCTGATAAATGCTTCAATAATATTGAAAAAGGAAGAGT' },
+    { name:'cat promoter', type:'promoter', seq:'TGATCGGCACGTAAGAGGTTCCAACTTTCACCATAATGAAATAAGATCACTACCGGGCGTATTTTTTGAGTTATCGAGATTTTCAGGAGCTAAGGAAGCTAAA' },
+    { name:'lacI promoter', type:'promoter', seq:'GACACCATCGAATGGCGCAAAACCTTTCGCGGTATGGCATGATAGCGCCCGGAAGAGAGTCAATTCAGGGTGGTGAAT' },
+    { name:'lac promoter', type:'promoter', seq:'TTTACACTTTATGCTTCCGGCTCGTATGTTGTGTG' },
+    { name:'tac promoter', type:'promoter', seq:'TTGACAATTAATCATCGGCTCGTATAATG' },
+    { name:'T7 promoter', type:'promoter', seq:'TAATACGACTCACTATAGG' },
+    { name:'SP6 promoter', type:'promoter', seq:'ATTTAGGTGACACTATAG' },
+    { name:'T3 promoter', type:'promoter', seq:'AATTAACCCTCACTAAAG' },
+    { name:'CMV promoter', type:'promoter', seq:'GTGATGCGGTTTTGGCAGTACATCAATGGGCGTGGATAGCGGTTTGACTCACGGGGATTTCCAAGTCTCCACCCCATTGACGTCAATGGGAGTTTGTTTTGGCACCAAAATCAACGGGACTTTCCAAAATGTCGTAACAACTCCGCCCCATTGACGCAAATGGGCGGTAGGCGTGTACGGTGGGAGGTCTATATAAGCAGAGCT' },
+    // Genes & Reporters
+    { name:'lacI', type:'gene', seq:'GTGAAACCAGTAACGTTATACGATGTCGCAGAGTATGCCGGTGTCTCTTATCAGACCGTTTCCCGCGTGGTGAACCAGGCCAGCCACGTTTCTGCGAAAACGCGGGAAAAAGTGGAAGCGGCGATGGCGGAGCTGAATTACATTCCCAACCGCGTGGCACAACAACTGGCGGGCAAACAGTCGTTGCTGATTGGCGTTGCCACCTCCAGTCTGGCCCTGCACGCGCCGTCGCAAATTGTCGCGGCGATTAAATCTCGCGCCGATCAACTGGGTGCCAGCGTGGTGGTGTCGATGGTAGAACGAAGCGGCGTCGAAGCCTGTAAAGCGGCGGTGCACAATCTTCTCGCGCAACGCGTCAGTGGGCTGATCATTAACTATCCGCTGGATGACCAGGATGCCATTGCTGTGGAAGCTGCCTGCACTAATGTTCCGGCGTTATTTCTTGATGTCTCTGACCAGACACCCATCAACAGTATTATTTTCTCCCATGAAGACGGTACGCGACTGGGCGTGGAGCATCTGGTCGCATTGGGTCACCAGCAAATCGCGCTGTTAGCGGGCCCATTAAGTTCTGTCTCGGCGCGTCTGCGTCTGGCTGGCTGGCATAAATATCTCACTCGCAATCAAATTCAGCCGATAGCGGAACGGGAAGGCGACTGGAGTGCCATGTCCGGTTTTCAACAAACCATGCAAATGCTGAATGAGGGCATCGTTCCCACTGCGATGCTGGTTGCCAACGATCAGATGGCGCTGGGCGCAATGCGCGCCATTACCGAGTCCGGGCTGCGCGTTGGTGCGGATATCTCGGTAGTGGGATACGACGATACCGAAGACAGCTCATGTTATATCCCGCCGTTAACCACCATCAAACAGGATTTTCGCCTGCTGGGGCAAACCAGCGTGGACCGCTTGCTGCAACTCTCTCAGGGCCAGGCGGTGAAGGGCAATCAGCTGTTGCCCGTCTCACTGGTGAAAAGAAAAACCACCCTGGCGCCCAATACGCAAACCGCCTCTCCCCGCGCGTTGGCCGATTCATTAATGCAGCTGGCACGACAGGTTTCCCGACTGGAAAGCGGGCAGTGA' },
+    { name:'lacZ-alpha', type:'gene', seq:'ATGACCATGATTACGCCAAGCTTGCATGCCTGCAGGTCGACTCTAGAGGATCCCCGGGTACCGAGCTCGAATTCACTGGCCGTCGTTTTACAACGTCGTGACTGGGAAAACCCTGGCGTTACCCAACTTAATCGCCTTGCAGCACATCCCCCTTTCGCCAGCTGGCGTAATAGCGAAGAGGCCCGCACCGATCGCCCTTCCCAACAGTTGCGCAGCCTGAATGGCGAATGGCGCCTGATGCGGTATTTTCTCCTTACGCATCTGTGCGGTATTTCACACCGCATATGGTGCACTCTCAGTACAATCTGCTCTGATGCCGCATAG' },
+    { name:'ccdB', type:'gene', seq:'ATGCAGTTTAAGGTTTACACCTATAAAAGAGAGAGCCGTTATCGTCTGTTTGTGGATGTACAGAGTGATATTATTGACACGCCCGGGCGACGGATGGTGATCCCCCTGGCCAGTGCACGTCTGCTGTCAGATAAAGTCTCCCGTGAACTTTACCCGGTGGTGCATATCGGGGATGAAAGCTGGCGCATGATGACCACCGATATGGCCAGTGTGCCGGTCTCCGTTATCGGGGAAGAAGTGGCTGATCTCAGCCACCGCGAAAATGACATCAAAAACGCCATTAACCTGATGTTCTGGGGAATATAA' },
+    { name:'rop', type:'gene', seq:'GTGACCAAACAGGAAAAAACCGCCCTTAACATGGCCCGCTTTATCAGAAGCCAGACATTAACGCTTCTGGAGAAACTCAACGAGCTGGACGCGGATGAACAGGCAGACATCTGTGAATCGCTTCACGACCACGCTGATGAGCTTTACCGCAGCTGCCTCGCGCGTTTCGGTGATGACGGTGAAAACCTCTGA' },
+    { name:'TurboGFP', type:'gene', seq:'ATGGAGAGCGACGAGAGCGGCCTGCCCGCCATGGAGATCGAGTGCCGCATCACCGGCACCCTGAACGGCGTGGAGTTCGAGCTGGTGGGCGGCGGAGAGGGCACCCCCGAGCAGGGCCGCATGACCAACAAGATGAAGAGCACCAAAGGCGCCCTGACCTTCAGCCCCTACCTGCTGAGCCACGTGATGGGCTACGGCTTCTACCACTTCGGCACCTACCCCAGCGGCTACGAGAACCCCTTCCTGCACGCCATCAACAACGGCGGCTACACCAACACCCGCATCGAGAAGTACGAGGACGGCGGCGTGCTGCACGTGAGCTTCAGCTACCGCTACGAGGCCGGCCGCGTGATCGGCGACTTCAAGGTGATGGGCACCGGCTTCCCCGAGGACAGCGTGATCTTCACCGACAAGATCATCCGCAGCAACGCCACCGTGGAGCACCTGCACCCCATGGGCGATAACGATCTGGATGGCAGCTTCACCCGCACCTTCAGCCTGCGCGACGGCGGCTACTACAGCTCCGTGGTGGACAGCCACATGCACTTCAAGAGCGCCATCCACCCCAGCATCCTGCAGAACGGGGGCCCCATGTTCGCCTTCCGCCGCGTGGAGGAGGATCACAGCAACACCGAGCTGGGCATCGTGGAGTACCAGCACGCCTTCAAGACCCCGGATGCAGATGCCGGTGAAGAA' },
+    // Regulatory, Enhancers, Recombination sites & Tags
+    { name:'CMV enhancer', type:'regulatory', seq:'GACATTGATTATTGACTAGTTATTAATAGTAATCAATTACGGGGTCATTAGTTCATAGCCCATATATGGAGTTCCGCGTTACATAACTTACGGTAAATGGCCCGCCTGGCTGACCGCCCAACGACCCCCGCCCATTGACGTCAATAATGACGTATGTTCCCATAGTAACGCCAATAGGGACTTTCCATTGACGTCAATGGGTGGAGTATTTACGGTAAACTGCCCACTTGGCAGTACATCAAGTGTATCATATGCCAAGTACGCCCCCTATTGACGTCAATGACGGTAAATGGCCCGCCTGGCATTATGCCCAGTACATGACCTTATGGGACTTTCCTACTTGGCAGTACATCTACGTATTAGTCATCGCTATTACCATG' },
+    { name:'lac operator', type:'regulatory', seq:'GGAATTGTTATCCGCTCACAATTCC' },
+    { name:'AAV2 ITR', type:'regulatory', seq:'AGGAACCCCTAGTGATGGAGTTGGCCACTCCCTCTCTGCGCGCTCGCTCGCTCACTGAGGCCGGGCGACCAAAGGTCGCCCGACGCCCGGGCTTTGCCCGGGCGGCCTCAGTGAGCGAGCGAGCGCGCAGCTGCCTGCAGG' },
+    { name:'chimeric intron', type:'misc', seq:'GTAAGTACCGCCTATAGAGTCTATAGGCCCACAAAAAATGCTTTCTTCTTTTAATATACTTTTTTGTTTATCTTATTTCTAATACTTTCCCTAATCTCTTTCTTTCAGGGCAATAATGATACAATGTATCATGCCTCTTTGCACCATTCTAAAGAATAACAGTGATAATTTCTGGGTTAAGGCAATAGCAATATTTCTGCATATAAATATTTCTGCATATAAATTGTAACTGATGTAAGAGGTTTCATATTGCTAATAGCAGCTACAATCCAGCTACCATTCTGCTTTTATTTTATGGTTGGGATAAGGCTGGATTATTCTGAGTCCAAGCTAGGCCCTTTTGCTAATCATGTTCATACCTCTTATCTTCCTCCCACAG' },
+    { name:'attP1', type:'regulatory', seq:'AAATAATGATTTTATTTTGACTGATAGTGACCTGTTCGTTGCAACAAATTGATGAGCAATGCTTTTTTATAATGCCAACTTTGTACAAAAAAGCTGAACGAGAAACGTAAAATGATATAAATATCAATATATTAAATTAGATTTTGCATAAAAAACAGACTACATAATACTGTAAAACACAACATATCCAGTCACTATGAATCAACTACTTAGATGGTATTAGTGACCTGTA' },
+    { name:'attP2', type:'regulatory', seq:'AAATAATGATTTTATTTTGACTGATAGTGACCTGTTCGTTGCAACAAATTGATAAGCAATGCTTTCTTATAATGCCAACTTTGTACAAGAAAGCTGAACGAGAAACGTAAAATGATATAAATATCAATATATTAAATTAGATTTTGCATAAAAAACAGACTACATAATACTGTAAAACACAACATATCCAGTCACTATGAATCAACTACTTAGATGGTATTAGTGACCTGTA' },
+    { name:'attB1', type:'regulatory', seq:'ACAAGTTTGTACAAAAAAGCAGGCT' },
+    { name:'attB2', type:'regulatory', seq:'ACCACTTTGTACAAGAAAGCTGGGT' },
+    { name:'loxP', type:'regulatory', seq:'ATAACTTCGTATAGCATACATTATACGAAGTTAT' },
+    { name:'FRT', type:'regulatory', seq:'GAAGTTCCTATTCTCTAGAAAGTATAGGAACTTC' },
+    { name:'His6-tag', type:'misc', seq:'CATCACCATCACCATCAC' },
+    { name:'His6-tag (CAC)', type:'misc', seq:'CACCACCACCACCACCAC' },
+    { name:'FLAG-tag', type:'misc', seq:'GATTACAAGGATGACGACGATAAG' },
+    { name:'HA-tag', type:'misc', seq:'TACCCATACGATGTTCCAGATTACGCT' },
+    { name:'Myc-tag', type:'misc', seq:'GAACAAAAACTCATCTCAGAAGAGGATCTG' },
+    { name:'Strep-tag II', type:'misc', seq:'TGGAGCCACCCGCAGTTCGAAAAA' },
+    { name:'TEV protease site', type:'misc', seq:'GAAAACCTGTATTTTCAGGGC' },
+    { name:'T2A peptide', type:'misc', seq:'GAGGGCAGAGGAAGTCTGCTAACATGCGGTGACGTCGAGGAGAATCCTGGCCCA' },
+    { name:'P2A peptide', type:'misc', seq:'GGAAGCGGAGCTACTAACTTCAGCCTGCTGAAGCAGGCTGGAGACGTGGAGGAGAACCCTGGACCT' },
+    { name:'SV40 NLS', type:'misc', seq:'CCAAAGAAGAAGCGTAAGGTA' },
+    // Terminators & Poly(A)
+    { name:'rrnB T1 terminator', type:'terminator', seq:'ATTTGTCCTACTCAGGAGAGCGTTCACCGACAAACAACAGATAAAACGAAAGGCCCAGTCTTCCGACTGAGCCTTTCGTTTTATTTG' },
+    { name:'rrnB T2 terminator', type:'terminator', seq:'AAAAGGCCATCCGTCAGGATGGCCTTCT' },
+    { name:'T7 terminator', type:'terminator', seq:'CTAGCATAACCCCTTGGGGCCTCTAAACGGGTCTTGAGGGGTTTTTTG' },
+    { name:'hGH poly(A) signal', type:'terminator', seq:'GGGTGGCATCCCTGTGACCCCTCCCCAGTGCCTCTCCTGGCCCTGGAAGTTGCCACTCCAGTGCCCACCAGCCTTGTCCTAATAAAATTAAGTTGCATCATTTTGTCTGACTAGGTGTCCTTCTATAATATTATGGGGTGGAGGGGGGTGGTATGGAGCAAGGGGCAAGTTGGGAAGACAACCTGTAGGGCCTGCGGGGTCTATTGGGAACCAAGCTGGAGTGCAGTGGCACAATCTTGGCTCACTGCAATCTCCGCCTCCTGGGTTCAAGCGATTCTCCTGCCTCAGCCTCCCGAGTTGTTGGGATTCCAGGCATGCATGACCAGGCTCAGCTAATTTTTGTTTTTTTGGTAGAGACGGGGTTTCACCATATTGGCCAGGCTGGTCTCCAACTCCTAATCTCAGGTGATCTACCCACCTTGGCCTCCCAAATTGCTGGGATTACAGGCGTGAACCACTGCTCCCTTCCCTGTCCTT' },
+    { name:'SV40 poly(A) signal', type:'terminator', seq:'AACTTGTTTATTGCAGCTTATAATGGTTACAAATAAAGCAATAGCATCACAAATTTCACAAATAAAGCATTTTTTTCACTGCATTCTAGTTGTGGTTTGTCCAAACTCATCAATGTATCTTA' },
+    // Common Sequencing Primers
+    { name:'M13 fwd', type:'primer', seq:'GTAAAACGACGGCCAGT' },
+    { name:'M13 rev', type:'primer', seq:'CAGGAAACAGCTATGAC' },
+    { name:'T7 fwd primer', type:'primer', seq:'TAATACGACTCACTATAGGG' },
+    { name:'T7 term primer', type:'primer', seq:'GCTAGTTATTGCTCAGCGG' },
+    { name:'CMV-F primer', type:'primer', seq:'CGCAAATGGGCGGTAGGCGTG' },
+    { name:'BGH-R primer', type:'primer', seq:'TAGAAGGCACAGTCGAGG' }
+  ];
+
+  // Fast seed-and-extend matcher for Common Features Auto-Annotation
+  function detectCommonFeatures(sequence, circular, minIdentityPct) {
+    const seq = cleanDnaSeq(sequence);
+    const n = seq.length;
+    if (n < 15) return [];
+    const isCirc = circular !== false;
+    const minId = (minIdentityPct != null ? minIdentityPct : 95) / 100;
+    const ext = isCirc ? seq + seq : seq;
+    const hits = [];
+
+    for (const ref of COMMON_FEATURES_DB) {
+      const rLen = ref.seq.length;
+      if (rLen > n) continue;
+      const strands = [{ pat: ref.seq, strand: 1 }];
+      const rcPat = revComp(ref.seq);
+      if (rcPat !== ref.seq) strands.push({ pat: rcPat, strand: -1 });
+
+      for (const { pat, strand } of strands) {
+        const candidateStarts = new Set();
+        if (rLen <= 32 || minId >= 1) {
+          // Exact search (fast indexOf)
+          let idx = -1;
+          const limit = isCirc ? n : (n - rLen + 1);
+          while ((idx = ext.indexOf(pat, idx + 1)) !== -1 && idx < limit) {
+            candidateStarts.add(idx);
+          }
+        } else {
+          // Multi-seed exact anchors spaced across pat (tolerates SNPs anywhere)
+          const seedLen = 14;
+          const nSeeds = Math.min(5, Math.max(2, Math.floor(rLen / 80) + 2));
+          for (let s = 0; s < nSeeds; s++) {
+            const off = Math.floor((s * (rLen - seedLen)) / Math.max(1, nSeeds - 1));
+            const seed = pat.slice(off, off + seedLen);
+            let idx = -1;
+            while ((idx = ext.indexOf(seed, idx + 1)) !== -1) {
+              const candStart = idx - off;
+              if (candStart >= 0 && candStart < (isCirc ? n : n - rLen + 1)) {
+                candidateStarts.add(candStart);
+              } else if (isCirc && candStart < 0 && candStart + n < n) {
+                candidateStarts.add(candStart + n);
+              }
+              if (idx >= n + rLen) break;
+            }
+          }
+        }
+
+        for (const st0 of candidateStarts) {
+          if (!isCirc && st0 + rLen > n) continue;
+          let matches = 0;
+          for (let i = 0; i < rLen; i++) {
+            if (ext[st0 + i] === pat[i]) matches++;
+          }
+          const idRatio = matches / rLen;
+          if (idRatio >= minId) {
+            const start1 = (st0 % n) + 1;
+            const end1 = ((st0 + rLen - 1) % n) + 1;
+            hits.push({
+              name: ref.name,
+              type: ref.type,
+              start: start1,
+              end: end1,
+              direction: strand,
+              length: rLen,
+              identity: Math.round(idRatio * 1000) / 10,
+              seq: ref.seq,
+              color: TYPE_DEFAULTS[ref.type] || TYPE_DEFAULTS.misc
+            });
+          }
+        }
+      }
+    }
+
+    // Deduplicate identical or near-identical hits (keep highest identity / longest)
+    hits.sort((a, b) => b.identity - a.identity || b.length - a.length || a.start - b.start);
+    const dedup = [];
+    for (const h of hits) {
+      const dup = dedup.some(x => x.name === h.name && Math.abs(x.start - h.start) <= 5 && x.direction === h.direction);
+      if (!dup) dedup.push(h);
+    }
+    return dedup.sort((a, b) => a.start - b.start);
+  }
+
+  // 6-Frame ORF Finder (supports circular wrap & optional bacterial start codons)
+  function findORFs(sequence, opts) {
+    const seq = cleanDnaSeq(sequence);
+    const n = seq.length;
+    if (n < 60) return [];
+    const minAa = Math.max(15, (opts && opts.minAa) || 100);
+    const startSet = (opts && opts.starts === 'bacterial')
+      ? new Set(['ATG', 'GTG', 'TTG'])
+      : new Set(['ATG']);
+    const stopSet = new Set(['TAA', 'TAG', 'TGA']);
+    const isCirc = opts?.circular !== false;
+    const includeNested = !!opts?.includeNested;
+
+    const orfs = [];
+    const seen = new Set();
+
+    const scanStrand = (src, strand) => {
+      const ext = isCirc ? src + src : src;
+      for (let frame = 0; frame < 3; frame++) {
+        // Collect start and stop codon positions in this frame across ext
+        const stops = [];
+        const starts = [];
+        const limit = isCirc ? Math.min(ext.length - 2, n * 2 - 2) : (n - 2);
+        for (let i = frame; i < limit; i += 3) {
+          const cod = ext.slice(i, i + 3);
+          if (stopSet.has(cod)) stops.push(i);
+          else if (startSet.has(cod) && i < n) starts.push(i);
+        }
+        // For each start < n, find the first stop > start
+        const usedStops = new Set();
+        for (const st of starts) {
+          const stopPos = stops.find(sp => sp > st);
+          if (stopPos == null) continue;
+          const ntLen = stopPos - st + 3;
+          if (ntLen > n) continue; // wrapped past itself
+          const aaLen = Math.floor(ntLen / 3) - 1; // exclude stop codon
+          if (aaLen < minAa) continue;
+          const stopMod = stopPos % n;
+          if (!includeNested && usedStops.has(stopMod)) continue;
+          usedStops.add(stopMod);
+
+          const dna = ext.slice(st, stopPos + 3);
+          const aa = translateDNA(dna.slice(0, -3));
+          let start1, end1;
+          if (strand === 1) {
+            start1 = (st % n) + 1;
+            end1 = ((stopPos + 2) % n) + 1;
+          } else {
+            // Map rc coordinates [st .. stopPos+2] back to top-strand 1-based [start1..end1]
+            // On reverse strand, feature start is the 3' top-strand base (= end of rc), end is 5' top-strand base (= start of rc)
+            const rcStartMod = st % n;
+            const rcEndMod = (stopPos + 2) % n;
+            end1 = n - rcStartMod;
+            start1 = n - rcEndMod;
+          }
+          const key = `${strand}:${start1}:${end1}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          orfs.push({
+            start: start1,
+            end: end1,
+            direction: strand,
+            frame: `${strand === 1 ? '+' : '-'}${frame + 1}`,
+            ntLen,
+            aaLen,
+            mwKda: calcProteinMW(aa),
+            pI: calcProteinPI(aa),
+            wraps: start1 > end1
+          });
+        }
+      }
+    };
+
+    scanStrand(seq, 1);
+    scanStrand(revComp(seq), -1);
+    return orfs.sort((a, b) => b.aaLen - a.aaLen || a.start - b.start);
+  }
+
+  // --- Annotate Modal Controller ---
+  const annModal = $('annotate-modal');
+  const annCommonTbody = $('ann-common-tbody');
+  const annOrfTbody = $('ann-orf-tbody');
+  const annCommonSummary = $('ann-common-summary');
+  const annOrfSummary = $('ann-orf-summary');
+
+  const _annState = {
+    tab: 'common',
+    commonHits: [],
+    orfHits: []
+  };
+
+  function _featureAlreadyExists(start, end, name) {
+    return features.some(f =>
+      (Math.abs(f.start - start) <= 15 && Math.abs(f.end - end) <= 15) ||
+      (name && f.name.toLowerCase() === name.toLowerCase() && Math.abs(f.start - start) <= 40)
+    );
+  }
+
+  function _renderAnnCommon() {
+    const seq = getSequence();
+    if (!seq.length) {
+      annCommonSummary.textContent = 'No DNA sequence loaded';
+      annCommonTbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:18px">Load or paste a DNA sequence to auto-annotate common features.</td></tr>';
+      return;
+    }
+    const minId = parseFloat($('ann-min-id')?.value) || 95;
+    const hits = detectCommonFeatures(seq, viewMode !== 'linear', minId);
+    _annState.commonHits = hits.map(h => ({ ...h, exists: _featureAlreadyExists(h.start, h.end, h.name) }));
+    const newCnt = _annState.commonHits.filter(h => !h.exists).length;
+    annCommonSummary.textContent = `${_annState.commonHits.length} matched (${newCnt} new)`;
+
+    if (_annState.commonHits.length === 0) {
+      annCommonTbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:18px">No matching common features found at this identity threshold.</td></tr>';
+      return;
+    }
+    annCommonTbody.innerHTML = _annState.commonHits.map((h, i) => `<tr>
+      <td><input type="checkbox" class="ann-common-chk" data-i="${i}" ${h.exists ? '' : 'checked'}></td>
+      <td><span class="digest-frag-num"><span class="digest-frag-swatch" style="background:${h.color}"></span><strong>${escHtml(h.name)}</strong></span></td>
+      <td><span class="primer-badge">${escHtml(h.type)}</span></td>
+      <td style="white-space:nowrap">${h.start.toLocaleString()}..${h.end.toLocaleString()}</td>
+      <td>${h.direction === 1 ? 'Fwd (+)' : 'Rev (\u2212)'}</td>
+      <td>${h.length.toLocaleString()} bp</td>
+      <td><strong>${h.identity.toFixed(1)}%</strong></td>
+      <td>${h.exists ? '<span class="primer-badge unbound">Already on map</span>' : '<span class="primer-badge bound">New</span>'}</td>
+    </tr>`).join('');
+  }
+
+  function _renderAnnOrfs() {
+    const seq = getSequence();
+    if (!seq.length) {
+      annOrfSummary.textContent = 'No DNA sequence loaded';
+      annOrfTbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px">Load or paste a DNA sequence to scan 6-frame ORFs.</td></tr>';
+      return;
+    }
+    const minAa = parseInt($('ann-orf-min-aa')?.value) || 100;
+    const starts = $('ann-orf-starts')?.value || 'atg';
+    const includeNested = !!$('ann-orf-nested')?.checked;
+    const hits = findORFs(seq, { minAa, starts, includeNested, circular: viewMode !== 'linear' });
+    _annState.orfHits = hits.map((h, idx) => ({
+      ...h,
+      defaultName: `ORF ${idx + 1} (${h.aaLen} aa)`,
+      exists: _featureAlreadyExists(h.start, h.end, '')
+    }));
+    annOrfSummary.textContent = `${_annState.orfHits.length} ORF(s) \u2265 ${minAa} aa`;
+
+    if (_annState.orfHits.length === 0) {
+      annOrfTbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px">No ORFs found meeting minimum length. Try lowering Min Length (aa).</td></tr>';
+      return;
+    }
+    annOrfTbody.innerHTML = _annState.orfHits.map((h, i) => `<tr>
+      <td><input type="checkbox" class="ann-orf-chk" data-i="${i}" ${h.exists ? '' : 'checked'}></td>
+      <td><input type="text" class="ann-orf-name" data-i="${i}" value="${escHtml(h.defaultName)}" style="margin:0;padding:3px 6px;font-size:11.5px;width:155px"></td>
+      <td><strong>${escHtml(h.frame)}</strong></td>
+      <td style="white-space:nowrap">${h.start.toLocaleString()}..${h.end.toLocaleString()}${h.wraps ? ' (wraps)' : ''}</td>
+      <td style="white-space:nowrap">${h.ntLen.toLocaleString()} bp (${h.aaLen} aa)</td>
+      <td style="white-space:nowrap">${h.mwKda.toFixed(1)} kDa &middot; pI ${h.pI.toFixed(1)}</td>
+      <td>${h.exists ? '<span class="primer-badge unbound">Overlaps feature</span>' : '<span class="primer-badge bound">New</span>'}</td>
+    </tr>`).join('');
+  }
+
+  function openAnnotateModal(initialTab) {
+    closeAllPopovers();
+    if (initialTab) _annState.tab = initialTab;
+    $('ann-tab-toggle')?.querySelectorAll('button').forEach(b => {
+      const act = b.dataset.atab === _annState.tab;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
+    ['common', 'orf'].forEach(t => $(`ann-pane-${t}`)?.classList.toggle('active', t === _annState.tab));
+    if (_annState.tab === 'common') _renderAnnCommon();
+    else _renderAnnOrfs();
+    annModal.classList.add('open');
+  }
+
+  function closeAnnotateModal() {
+    closeModal(annModal);
+  }
+
+  $('open-annotate-btn')?.addEventListener('click', () => openAnnotateModal('common'));
+  $('ann-close')?.addEventListener('click', closeAnnotateModal);
+  annModal?.addEventListener('click', e => { if (e.target === annModal) closeAnnotateModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && annModal?.classList.contains('open')) {
+      e.preventDefault(); closeAnnotateModal();
+    }
+  });
+
+  $('ann-tab-toggle')?.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _annState.tab = btn.dataset.atab;
+      $('ann-tab-toggle').querySelectorAll('button').forEach(b => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-selected', String(b === btn));
+      });
+      ['common', 'orf'].forEach(t => $(`ann-pane-${t}`)?.classList.toggle('active', t === _annState.tab));
+      if (_annState.tab === 'common') _renderAnnCommon();
+      else _renderAnnOrfs();
+    });
+  });
+
+  $('ann-min-id')?.addEventListener('change', _renderAnnCommon);
+  $('ann-orf-min-aa')?.addEventListener('change', _renderAnnOrfs);
+  $('ann-orf-starts')?.addEventListener('change', _renderAnnOrfs);
+  $('ann-orf-nested')?.addEventListener('change', _renderAnnOrfs);
+
+  $('ann-common-sel-new')?.addEventListener('click', () => {
+    annCommonTbody.querySelectorAll('.ann-common-chk').forEach(cb => {
+      const h = _annState.commonHits[parseInt(cb.dataset.i)];
+      cb.checked = !!(h && !h.exists);
+    });
+  });
+  $('ann-common-sel-none')?.addEventListener('click', () => {
+    annCommonTbody.querySelectorAll('.ann-common-chk').forEach(cb => { cb.checked = false; });
+  });
+  $('ann-common-apply-btn')?.addEventListener('click', () => {
+    const chks = [...annCommonTbody.querySelectorAll('.ann-common-chk:checked')];
+    if (chks.length === 0) { showToast('Select at least one feature to add', 'info'); return; }
+    const primersToTab = !!$('ann-primers-to-tab')?.checked;
+    pushUndo();
+    let featAdded = 0, primAdded = 0;
+    chks.forEach(cb => {
+      const h = _annState.commonHits[parseInt(cb.dataset.i)];
+      if (!h) return;
+      if (h.type === 'primer' && primersToTab) {
+        if (!primers.some(p => cleanDnaSeq(p.seq) === h.seq)) {
+          primers.push({ name: h.name, seq: h.seq, color: '#7c3aed', visible: true });
+          primAdded++;
+        }
+      } else {
+        features.push({
+          name: h.name, type: h.type, start: h.start, end: h.end,
+          direction: h.direction, color: h.color, ...FEATURE_DEFAULTS
+        });
+        featAdded++;
+      }
+    });
+    renderFeatureList();
+    renderPrimerList();
+    render();
+    saveAllProjects();
+    closeAnnotateModal();
+    const parts = [];
+    if (featAdded) parts.push(`${featAdded} feature(s)`);
+    if (primAdded) parts.push(`${primAdded} primer(s)`);
+    showToast(`Added ${parts.join(' and ')} to plasmid`, 'success');
+  });
+
+  $('ann-orf-sel-all')?.addEventListener('click', () => {
+    annOrfTbody.querySelectorAll('.ann-orf-chk').forEach(cb => { cb.checked = true; });
+  });
+  $('ann-orf-sel-none')?.addEventListener('click', () => {
+    annOrfTbody.querySelectorAll('.ann-orf-chk').forEach(cb => { cb.checked = false; });
+  });
+  $('ann-orf-apply-btn')?.addEventListener('click', () => {
+    const chks = [...annOrfTbody.querySelectorAll('.ann-orf-chk:checked')];
+    if (chks.length === 0) { showToast('Select at least one ORF to add', 'info'); return; }
+    pushUndo();
+    let added = 0;
+    chks.forEach(cb => {
+      const idx = parseInt(cb.dataset.i);
+      const h = _annState.orfHits[idx];
+      if (!h) return;
+      const nameIn = annOrfTbody.querySelector(`.ann-orf-name[data-i="${idx}"]`);
+      const name = (nameIn?.value || h.defaultName).trim().slice(0, 60);
+      features.push({
+        name, type: 'gene', start: h.start, end: h.end,
+        direction: h.direction, color: TYPE_DEFAULTS.gene, ...FEATURE_DEFAULTS
+      });
+      added++;
+    });
+    renderFeatureList();
+    render();
+    saveAllProjects();
+    closeAnnotateModal();
+    showToast(`Added ${added} ORF(s) as CDS features`, 'success');
   });
 
   // --- Feature Style Theme Modal ---
