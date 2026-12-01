@@ -5956,6 +5956,12 @@
       if (f) setPlasmidOrigin(f.start);
     });
 
+    $('feat-ctx-codon')?.addEventListener('click', () => {
+      const idx = _featCtxIdx;
+      dismissFeatCtxMenu();
+      if (typeof openCodonModal === 'function') openCodonModal(idx);
+    });
+
     $('feat-ctx-duplicate').addEventListener('click', () => {
       const idx = _featCtxIdx;
       dismissFeatCtxMenu();
@@ -8168,6 +8174,7 @@
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if ($('digest-modal')?.classList.contains('open')) return;
     if ($('cloning-modal')?.classList.contains('open')) return;
+    if ($('codon-modal')?.classList.contains('open')) return;
 
     // --- Sidebar list keyboard navigation ---
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -8312,6 +8319,12 @@
     if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       if (typeof openCloningModal === 'function') openCloningModal();
+      return;
+    }
+
+    if ((e.key === 'u' || e.key === 'U') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (typeof openCodonModal === 'function') openCodonModal();
       return;
     }
 
@@ -8469,6 +8482,7 @@
     if ($panel.classList.contains('re-expanded')) closeReModal();
     if ($('digest-modal')?.classList.contains('open') && typeof closeDigestModal === 'function') closeDigestModal();
     if ($('cloning-modal')?.classList.contains('open') && typeof closeCloningModal === 'function') closeCloningModal();
+    if ($('codon-modal')?.classList.contains('open') && typeof closeCodonModal === 'function') closeCodonModal();
     activeProjectIdx = idx;
     restoreState(projects[idx].state);
     undoStack = projects[idx].undoStack ? [...projects[idx].undoStack] : [];
@@ -13140,6 +13154,952 @@
       copyToClipboard(p.seq, btn);
       showToast(`Copied ${p.name} (${p.seq.length} nt)`, 'success');
     }
+  });
+
+  // =========================================================================
+  // --- Codon Usage, Codon Optimizer & Silent Restriction Site Tool ---
+  // =========================================================================
+  // Standard host codon usage frequencies (per 1,000 codons; Kazusa / CoCoPUTs)
+  const CODON_USAGE_TABLES = {
+    ecoli: {
+      name: 'E. coli K-12',
+      freq: {
+        TTT:22.4,TTC:16.6,TTA:13.9,TTG:13.7,CTT:11.0,CTC:11.1,CTA:3.9,CTG:52.8,
+        ATT:30.4,ATC:25.1,ATA:4.4,ATG:27.7,GTT:18.3,GTC:15.3,GTA:10.9,GTG:26.4,
+        TCT:8.5,TCC:8.6,TCA:7.2,TCG:8.9,CCT:7.0,CCC:5.5,CCA:8.4,CCG:23.3,
+        ACT:9.0,ACC:23.4,ACA:7.1,ACG:14.4,GCT:15.3,GCC:25.5,GCA:20.2,GCG:33.7,
+        TAT:16.2,TAC:12.2,TAA:2.0,TAG:0.2,CAT:12.9,CAC:9.7,CAA:15.3,CAG:28.8,
+        AAT:17.7,AAC:21.7,AAA:33.6,AAG:10.3,GAT:32.2,GAC:19.1,GAA:39.5,GAG:17.8,
+        TGT:5.2,TGC:6.5,TGA:0.9,TGG:15.2,CGT:20.9,CGC:22.0,CGA:3.6,CGG:5.4,
+        AGT:8.8,AGC:16.1,AGA:2.1,AGG:1.2,GGT:24.7,GGC:29.6,GGA:8.0,GGG:11.1
+      }
+    },
+    human: {
+      name: 'Homo sapiens',
+      freq: {
+        TTT:17.6,TTC:20.3,TTA:7.7,TTG:12.9,CTT:13.2,CTC:19.6,CTA:7.2,CTG:39.6,
+        ATT:16.0,ATC:20.8,ATA:7.5,ATG:22.0,GTT:11.0,GTC:14.5,GTA:7.1,GTG:28.1,
+        TCT:15.2,TCC:17.7,TCA:12.2,TCG:4.4,CCT:17.5,CCC:19.8,CCA:16.9,CCG:6.9,
+        ACT:13.1,ACC:18.9,ACA:15.1,ACG:6.1,GCT:18.4,GCC:27.7,GCA:15.8,GCG:7.4,
+        TAT:12.2,TAC:15.3,TAA:1.0,TAG:0.8,CAT:10.9,CAC:15.1,CAA:12.3,CAG:34.2,
+        AAT:17.0,AAC:19.1,AAA:24.4,AAG:31.9,GAT:21.8,GAC:25.1,GAA:29.0,GAG:39.6,
+        TGT:10.6,TGC:12.6,TGA:1.6,TGG:13.2,CGT:4.5,CGC:10.4,CGA:6.2,CGG:11.4,
+        AGT:12.1,AGC:19.5,AGA:12.2,AGG:12.0,GGT:10.8,GGC:22.2,GGA:16.5,GGG:16.5
+      }
+    },
+    cho: {
+      name: 'CHO (C. griseus)',
+      freq: {
+        TTT:19.3,TTC:22.1,TTA:6.3,TTG:13.4,CTT:12.9,CTC:20.4,CTA:6.8,CTG:41.5,
+        ATT:16.7,ATC:23.7,ATA:6.6,ATG:23.0,GTT:10.8,GTC:15.7,GTA:7.2,GTG:29.6,
+        TCT:15.5,TCC:18.2,TCA:10.6,TCG:4.0,CCT:17.2,CCC:19.0,CCA:15.9,CCG:5.6,
+        ACT:13.4,ACC:20.8,ACA:14.8,ACG:5.2,GCT:21.3,GCC:28.3,GCA:15.7,GCG:6.0,
+        TAT:13.0,TAC:16.5,TAA:0.9,TAG:0.6,CAT:10.0,CAC:14.2,CAA:11.0,CAG:33.5,
+        AAT:16.8,AAC:20.9,AAA:22.6,AAG:35.3,GAT:22.7,GAC:27.2,GAA:27.5,GAG:41.2,
+        TGT:9.6,TGC:11.7,TGA:1.2,TGG:13.0,CGT:5.2,CGC:10.6,CGA:6.6,CGG:11.2,
+        AGT:11.6,AGC:18.5,AGA:11.1,AGG:10.9,GGT:12.4,GGC:22.7,GGA:16.4,GGG:14.8
+      }
+    },
+    yeast: {
+      name: 'S. cerevisiae',
+      freq: {
+        TTT:26.1,TTC:18.4,TTA:26.2,TTG:27.2,CTT:12.3,CTC:5.4,CTA:13.4,CTG:10.5,
+        ATT:30.1,ATC:17.2,ATA:17.8,ATG:20.9,GTT:22.1,GTC:11.8,GTA:11.8,GTG:10.8,
+        TCT:23.5,TCC:14.2,TCA:18.7,TCG:8.6,CCT:13.5,CCC:6.8,CCA:18.3,CCG:5.3,
+        ACT:20.3,ACC:12.7,ACA:17.8,ACG:8.0,GCT:21.2,GCC:12.6,GCA:16.2,GCG:6.2,
+        TAT:18.8,TAC:14.8,TAA:1.1,TAG:0.5,CAT:13.6,CAC:7.8,CAA:27.3,CAG:12.1,
+        AAT:35.7,AAC:24.8,AAA:41.9,AAG:30.8,GAT:37.6,GAC:20.2,GAA:45.6,GAG:19.2,
+        TGT:8.1,TGC:4.8,TGA:0.7,TGG:10.4,CGT:6.4,CGC:2.6,CGA:3.0,CGG:1.7,
+        AGT:14.2,AGC:9.8,AGA:21.3,AGG:9.2,GGT:23.9,GGC:9.8,GGA:10.9,GGG:6.0
+      }
+    },
+    mouse: {
+      name: 'Mus musculus',
+      freq: {
+        TTT:17.2,TTC:21.8,TTA:6.7,TTG:13.4,CTT:13.4,CTC:20.2,CTA:8.1,CTG:39.5,
+        ATT:15.4,ATC:22.5,ATA:7.4,ATG:22.8,GTT:10.7,GTC:15.4,GTA:7.4,GTG:28.4,
+        TCT:16.2,TCC:18.1,TCA:11.8,TCG:4.2,CCT:18.4,CCC:18.2,CCA:17.3,CCG:6.2,
+        ACT:13.7,ACC:19.0,ACA:16.0,ACG:5.6,GCT:20.0,GCC:26.0,GCA:15.8,GCG:6.4,
+        TAT:12.2,TAC:16.1,TAA:0.9,TAG:0.7,CAT:10.6,CAC:15.3,CAA:12.0,CAG:34.1,
+        AAT:15.6,AAC:20.3,AAA:21.9,AAG:33.6,GAT:21.0,GAC:26.0,GAA:27.0,GAG:39.4,
+        TGT:11.4,TGC:12.3,TGA:1.5,TGG:12.5,CGT:4.7,CGC:9.4,CGA:6.6,CGG:10.2,
+        AGT:12.7,AGC:19.7,AGA:12.1,AGG:12.2,GGT:11.4,GGC:21.2,GGA:16.8,GGG:15.2
+      }
+    },
+    fly: {
+      name: 'D. melanogaster',
+      freq: {
+        TTT:13.4,TTC:21.6,TTA:4.5,TTG:16.3,CTT:8.9,CTC:13.8,CTA:8.3,CTG:39.2,
+        ATT:16.5,ATC:23.1,ATA:9.2,ATG:23.8,GTT:11.1,GTC:14.2,GTA:6.5,GTG:28.0,
+        TCT:7.1,TCC:20.1,TCA:7.4,TCG:16.6,CCT:7.2,CCC:18.4,CCA:13.8,CCG:16.2,
+        ACT:9.8,ACC:22.2,ACA:11.3,ACG:14.6,GCT:14.6,GCC:34.0,GCA:12.9,GCG:14.3,
+        TAT:11.0,TAC:18.8,TAA:0.9,TAG:0.6,CAT:10.6,CAC:16.1,CAA:15.5,CAG:36.2,
+        AAT:20.8,AAC:26.6,AAA:16.5,AAG:40.2,GAT:27.6,GAC:24.8,GAA:21.0,GAG:43.4,
+        TGT:5.5,TGC:13.7,TGA:0.6,TGG:9.8,CGT:9.0,CGC:18.3,CGA:8.4,CGG:8.1,
+        AGT:11.6,AGC:20.8,AGA:5.2,AGG:6.3,GGT:13.2,GGC:27.0,GGA:17.8,GGG:4.6
+      }
+    },
+    arabidopsis: {
+      name: 'A. thaliana',
+      freq: {
+        TTT:21.8,TTC:20.7,TTA:12.7,TTG:20.9,CTT:24.1,CTC:16.1,CTA:9.9,CTG:9.8,
+        ATT:21.5,ATC:18.5,ATA:12.6,ATG:24.5,GTT:27.2,GTC:12.8,GTA:9.9,GTG:17.4,
+        TCT:25.2,TCC:11.2,TCA:18.3,TCG:9.3,CCT:18.7,CCC:5.3,CCA:16.1,CCG:8.6,
+        ACT:17.5,ACC:10.3,ACA:15.7,ACG:7.7,GCT:28.3,GCC:10.3,GCA:17.5,GCG:9.0,
+        TAT:14.6,TAC:13.7,TAA:0.9,TAG:0.5,CAT:13.8,CAC:8.7,CAA:19.4,CAG:15.2,
+        AAT:22.3,AAC:20.9,AAA:30.8,AAG:32.7,GAT:36.6,GAC:17.2,GAA:34.3,GAG:32.2,
+        TGT:10.5,TGC:7.2,TGA:1.2,TGG:12.5,CGT:9.0,CGC:3.8,CGA:6.3,CGG:4.9,
+        AGT:14.0,AGC:11.3,AGA:19.0,AGG:11.0,GGT:22.2,GGC:9.2,GGA:24.2,GGG:10.2
+      }
+    }
+  };
+
+  // Reverse map AA -> array of synonymous codons
+  const AA_TO_CODONS = {};
+  Object.entries(CODON_TABLE).forEach(([cod, aa]) => {
+    (AA_TO_CODONS[aa] ||= []).push(cod);
+  });
+
+  // Average monoisotopic/residue molecular weights (Da) & pKa values for protein properties
+  const AA_MW = {
+    A:71.08,R:156.19,N:114.10,D:115.09,C:103.14,E:129.12,Q:128.13,G:57.05,
+    H:137.14,I:113.16,L:113.16,K:128.17,M:131.20,F:147.18,P:97.12,S:87.08,
+    T:101.11,W:186.21,Y:163.18,V:99.13
+  };
+  function calcProteinMW(aaSeq) {
+    const clean = (aaSeq || '').replace(/\*/g, '').toUpperCase();
+    if (!clean.length) return 0;
+    let mw = 18.015; // H2O
+    for (let i = 0; i < clean.length; i++) mw += AA_MW[clean[i]] || 110;
+    return mw / 1000; // kDa
+  }
+
+  function calcProteinPI(aaSeq) {
+    const clean = (aaSeq || '').replace(/\*/g, '').toUpperCase();
+    if (!clean.length) return 7.0;
+    const counts = { D:0, E:0, C:0, Y:0, H:0, K:0, R:0 };
+    for (const c of clean) if (c in counts) counts[c]++;
+    const netCharge = ph => {
+      const pos = 1 / (1 + Math.pow(10, ph - 8.0))
+        + counts.K / (1 + Math.pow(10, ph - 10.5))
+        + counts.R / (1 + Math.pow(10, ph - 12.5))
+        + counts.H / (1 + Math.pow(10, ph - 6.0));
+      const neg = 1 / (1 + Math.pow(10, 3.1 - ph))
+        + counts.D / (1 + Math.pow(10, 3.9 - ph))
+        + counts.E / (1 + Math.pow(10, 4.1 - ph))
+        + counts.C / (1 + Math.pow(10, 8.3 - ph))
+        + counts.Y / (1 + Math.pow(10, 10.1 - ph));
+      return pos - neg;
+    };
+    let lo = 0, hi = 14;
+    for (let i = 0; i < 30; i++) {
+      const mid = (lo + hi) / 2;
+      if (netCharge(mid) > 0) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
+  function getHostCodonWeights(hostKey) {
+    const tbl = CODON_USAGE_TABLES[hostKey] || CODON_USAGE_TABLES.ecoli;
+    const weights = {};
+    const relFreqs = {};
+    Object.entries(AA_TO_CODONS).forEach(([aa, codons]) => {
+      const freqs = codons.map(c => tbl.freq[c] || 0.1);
+      const maxF = Math.max(...freqs, 0.1);
+      const sumF = freqs.reduce((a, b) => a + b, 0) || 1;
+      codons.forEach((c, i) => {
+        weights[c] = freqs[i] / maxF;
+        relFreqs[c] = freqs[i] / sumF;
+      });
+    });
+    return { freq: tbl.freq, weights, relFreqs, name: tbl.name };
+  }
+
+  function analyzeCodonUsage(dnaSeq, hostKey) {
+    const clean = cleanDnaSeq(dnaSeq);
+    const { freq, weights, relFreqs, name: hostName } = getHostCodonWeights(hostKey);
+    const codons = [];
+    const counts = {};
+    let logSum = 0, caiN = 0, gc3 = 0, rareCount = 0;
+    const nCodons = Math.floor(clean.length / 3);
+    for (let i = 0; i < nCodons; i++) {
+      const cod = clean.slice(i * 3, i * 3 + 3);
+      const aa = CODON_TABLE[cod] || '?';
+      const w = weights[cod] || 0.01;
+      const rf = relFreqs[cod] || 0;
+      const f = freq[cod] || 0;
+      counts[cod] = (counts[cod] || 0) + 1;
+      if (cod[2] === 'G' || cod[2] === 'C') gc3++;
+      // Sharp & Li (1987) CAI excludes Met, Trp, and stop codons
+      if (aa !== 'M' && aa !== 'W' && aa !== '*' && aa !== '?') {
+        logSum += Math.log(Math.max(w, 1e-4));
+        caiN++;
+      }
+      const nSyn = (AA_TO_CODONS[aa] || []).length;
+      let tier = 'mid';
+      if (nSyn > 1 && aa !== '*') {
+        if (rf < 0.15) { tier = 'rare'; rareCount++; }
+        else if (w >= 0.75) tier = 'opt';
+        else if (w < 0.45) tier = 'low';
+      } else {
+        tier = 'opt';
+      }
+      codons.push({ idx: i, aa, codon: cod, freq: f, relFreq: rf, weight: w, tier });
+    }
+    const codingSlice = clean.slice(0, nCodons * 3);
+    const protein = translateDNA(codingSlice);
+    const cai = caiN > 0 ? Math.exp(logSum / caiN) : 1;
+    const gcPct = calcGcPct(codingSlice);
+    const gc3Pct = nCodons > 0 ? (gc3 / nCodons) * 100 : 0;
+    const rarePct = nCodons > 0 ? (rareCount / nCodons) * 100 : 0;
+    return {
+      hostName, codingSlice, protein, nCodons,
+      cai, gcPct, gc3Pct, rareCount, rarePct,
+      mwKda: calcProteinMW(protein),
+      pI: calcProteinPI(protein),
+      codons, counts, weights, relFreqs, freq
+    };
+  }
+
+  function _enzymeMatchesAt(seq, pos, pattern) {
+    if (pos < 0 || pos + pattern.length > seq.length) return false;
+    for (let i = 0; i < pattern.length; i++) {
+      const p = pattern[i];
+      const b = seq[pos + i];
+      if (p === b) continue;
+      const set = IUPAC[p];
+      if (!set || !set.includes(b)) return false;
+    }
+    return true;
+  }
+
+  function _findAvoidedSiteHits(seq, enzymeNames) {
+    const hits = [];
+    for (const eName of enzymeNames) {
+      const enz = RE_ENZYMES.find(e => e.name === eName);
+      if (!enz) continue;
+      const pats = [enz.seq];
+      const rc = revComp(enz.seq);
+      if (rc !== enz.seq) pats.push(rc);
+      for (const pat of pats) {
+        for (let i = 0; i <= seq.length - pat.length; i++) {
+          if (_enzymeMatchesAt(seq, i, pat)) {
+            hits.push({ enzyme: enz.name, start: i, end: i + pat.length });
+          }
+        }
+      }
+    }
+    return hits;
+  }
+
+  function optimizeCodonSequence(dnaSeq, hostKey, opts) {
+    const options = opts || {};
+    const strategy = options.strategy || 'balanced';
+    const avoidEnzymes = Array.isArray(options.avoidEnzymes) ? options.avoidEnzymes : [];
+    const avoidHomopoly = options.avoidHomopoly !== false;
+    const gcMin = options.gcMin != null ? options.gcMin : 40;
+    const gcMax = options.gcMax != null ? options.gcMax : 60;
+
+    const origAnalysis = analyzeCodonUsage(dnaSeq, hostKey);
+    const { weights, relFreqs } = getHostCodonWeights(hostKey);
+    const nCodons = origAnalysis.nCodons;
+    if (nCodons === 0) return null;
+
+    const origCodons = origAnalysis.codons.map(c => c.codon);
+    const aaList = origAnalysis.codons.map(c => c.aa);
+
+    // Pre-sort synonymous codons per AA by descending host weight
+    const sortedSyn = {};
+    Object.entries(AA_TO_CODONS).forEach(([aa, list]) => {
+      sortedSyn[aa] = [...list].sort((a, b) => (weights[b] || 0) - (weights[a] || 0));
+    });
+
+    // Pass 1: Initial codon assignment preserving exact AA (and exact stop codon if terminal)
+    const outCodons = new Array(nCodons);
+    for (let i = 0; i < nCodons; i++) {
+      const aa = aaList[i];
+      const syn = sortedSyn[aa] || [origCodons[i]];
+      if (aa === '*' || syn.length === 1) {
+        outCodons[i] = aa === '*' ? syn[0] : syn[0];
+        continue;
+      }
+      if (strategy === 'max') {
+        outCodons[i] = syn[0];
+      } else {
+        // Balanced high-CAI: use top codons with weight >= 0.45, avoid consecutive identical codon repeats
+        const good = syn.filter(c => (weights[c] || 0) >= 0.45 && (relFreqs[c] || 0) >= 0.15);
+        const pool = good.length > 0 ? good : [syn[0]];
+        let pick = pool[0];
+        if (i > 0 && pick === outCodons[i - 1] && pool.length > 1) {
+          pick = pool[1];
+        }
+        outCodons[i] = pick;
+      }
+    }
+
+    const buildSeq = () => outCodons.join('');
+    const countHomopoly = s => {
+      let c = 0;
+      const m = s.match(/A{5,}|T{5,}|C{5,}|G{5,}/g);
+      return m ? m.length : 0;
+    };
+
+    // Pass 2: Iterative removal of avoided restriction sites & homopolymers
+    for (let pass = 0; pass < 6; pass++) {
+      let changed = false;
+      const curSeq = buildSeq();
+      const siteHits = _findAvoidedSiteHits(curSeq, avoidEnzymes);
+      for (const hit of siteHits) {
+        const cStart = Math.floor(hit.start / 3);
+        const cEnd = Math.min(nCodons - 1, Math.floor((hit.end - 1) / 3));
+        let bestMove = null;
+        for (let ci = cStart; ci <= cEnd; ci++) {
+          const syn = sortedSyn[aaList[ci]] || [];
+          const prev = outCodons[ci];
+          for (const cand of syn) {
+            if (cand === prev) continue;
+            outCodons[ci] = cand;
+            const testSeq = buildSeq();
+            const stillHits = _findAvoidedSiteHits(testSeq, avoidEnzymes).length;
+            const hpPenalty = avoidHomopoly ? countHomopoly(testSeq) * 2 : 0;
+            const score = stillHits * 100 + hpPenalty - (weights[cand] || 0);
+            if (!bestMove || score < bestMove.score) {
+              bestMove = { ci, cand, score, stillHits };
+            }
+          }
+          outCodons[ci] = prev;
+        }
+        if (bestMove && bestMove.stillHits < siteHits.length) {
+          outCodons[bestMove.ci] = bestMove.cand;
+          changed = true;
+          break;
+        }
+      }
+
+      if (avoidHomopoly) {
+        const s2 = buildSeq();
+        const hpRe = /A{5,}|T{5,}|C{5,}|G{5,}/g;
+        let hm;
+        while ((hm = hpRe.exec(s2)) !== null) {
+          const cStart = Math.floor(hm.index / 3);
+          const cEnd = Math.min(nCodons - 1, Math.floor((hm.index + hm[0].length - 1) / 3));
+          const baseSites = _findAvoidedSiteHits(s2, avoidEnzymes).length;
+          let bestHp = null;
+          for (let ci = cStart; ci <= cEnd; ci++) {
+            const syn = sortedSyn[aaList[ci]] || [];
+            const prev = outCodons[ci];
+            for (const cand of syn) {
+              if (cand === prev) continue;
+              outCodons[ci] = cand;
+              const ts = buildSeq();
+              if (_findAvoidedSiteHits(ts, avoidEnzymes).length > baseSites) continue;
+              const nHp = countHomopoly(ts);
+              const score = nHp * 50 - (weights[cand] || 0);
+              if (!bestHp || score < bestHp.score) bestHp = { ci, cand, score, nHp };
+            }
+            outCodons[ci] = prev;
+          }
+          if (bestHp && bestHp.nHp < countHomopoly(s2)) {
+            outCodons[bestHp.ci] = bestHp.cand;
+            changed = true;
+            break;
+          }
+        }
+      }
+
+      // Gentle GC window balancing when in balanced mode
+      if (strategy === 'balanced') {
+        const s3 = buildSeq();
+        const curGc = calcGcPct(s3);
+        if (curGc > gcMax || curGc < gcMin) {
+          const wantLower = curGc > gcMax;
+          const baseSites = _findAvoidedSiteHits(s3, avoidEnzymes).length;
+          const baseHp = avoidHomopoly ? countHomopoly(s3) : 0;
+          for (let ci = 0; ci < nCodons; ci++) {
+            const cur = outCodons[ci];
+            const curCgc = calcGcPct(cur);
+            const syn = sortedSyn[aaList[ci]] || [];
+            const alt = syn.find(c =>
+              c !== cur &&
+              (weights[c] || 0) >= 0.35 &&
+              (wantLower ? calcGcPct(c) < curCgc : calcGcPct(c) > curCgc)
+            );
+            if (!alt) continue;
+            outCodons[ci] = alt;
+            const ts = buildSeq();
+            if (_findAvoidedSiteHits(ts, avoidEnzymes).length <= baseSites &&
+                (!avoidHomopoly || countHomopoly(ts) <= baseHp)) {
+              const newGc = calcGcPct(ts);
+              if ((wantLower && newGc <= gcMax) || (!wantLower && newGc >= gcMin)) {
+                changed = true;
+                break;
+              }
+              changed = true;
+            } else {
+              outCodons[ci] = cur;
+            }
+          }
+        }
+      }
+
+      if (!changed) break;
+    }
+
+    const optimizedSeq = buildSeq();
+    const optAnalysis = analyzeCodonUsage(optimizedSeq, hostKey);
+    let changedCodons = 0, changedBases = 0;
+    for (let i = 0; i < nCodons; i++) {
+      if (origCodons[i] !== outCodons[i]) changedCodons++;
+    }
+    for (let i = 0; i < optimizedSeq.length; i++) {
+      if (origAnalysis.codingSlice[i] !== optimizedSeq[i]) changedBases++;
+    }
+    const origSites = _findAvoidedSiteHits(origAnalysis.codingSlice, avoidEnzymes);
+    const optSites = _findAvoidedSiteHits(optimizedSeq, avoidEnzymes);
+
+    return {
+      optimizedSeq,
+      origAnalysis,
+      optAnalysis,
+      changedCodons,
+      changedBases,
+      identityPct: optimizedSeq.length ? ((optimizedSeq.length - changedBases) / optimizedSeq.length) * 100 : 100,
+      sitesRemoved: Math.max(0, origSites.length - optSites.length),
+      sitesRemaining: optSites.length,
+      proteinPreserved: origAnalysis.protein === optAnalysis.protein
+    };
+  }
+
+  // Silent Restriction Site Scanner (Removable existing sites & Introducible new sites)
+  function findSilentRestrictionSites(cdsSeq, fullPlasmidSeq, hostKey, opts) {
+    const clean = cleanDnaSeq(cdsSeq);
+    const nCodons = Math.floor(clean.length / 3);
+    const coding = clean.slice(0, nCodons * 3);
+    if (nCodons < 2) return { removable: [], introducible: [] };
+
+    const onlyUnique = opts?.onlyUnique !== false;
+    const filterQ = (opts?.search || '').trim().toLowerCase();
+    const { weights } = getHostCodonWeights(hostKey || 'ecoli');
+
+    const codons = [];
+    const aas = [];
+    for (let i = 0; i < nCodons; i++) {
+      const c = coding.slice(i * 3, i * 3 + 3);
+      codons.push(c);
+      aas.push(CODON_TABLE[c] || '?');
+    }
+
+    // Precompute existing plasmid cut counts for uniqueness badge
+    const plasmidCutCounts = {};
+    if (fullPlasmidSeq && fullPlasmidSeq.length > 0) {
+      RE_ENZYMES.forEach(e => {
+        plasmidCutCounts[e.name] = findCutSites(e, fullPlasmidSeq, viewMode !== 'linear').length;
+      });
+    }
+
+    const removable = [];
+    const introducible = [];
+
+    for (const enz of RE_ENZYMES) {
+      if (filterQ && !enz.name.toLowerCase().includes(filterQ) && !enz.seq.toLowerCase().includes(filterQ)) continue;
+      const siteLen = enz.seq.length;
+      if (siteLen < 5) continue;
+      const pats = [enz.seq];
+      const rc = revComp(enz.seq);
+      if (rc !== enz.seq) pats.push(rc);
+
+      // 1. Existing sites inside CDS that can be silently destroyed
+      for (const pat of pats) {
+        for (let pos = 0; pos <= coding.length - siteLen; pos++) {
+          if (!_enzymeMatchesAt(coding, pos, pat)) continue;
+          const cStart = Math.floor(pos / 3);
+          const cEnd = Math.min(nCodons - 1, Math.floor((pos + siteLen - 1) / 3));
+          let bestMut = null;
+          for (let ci = cStart; ci <= cEnd; ci++) {
+            const syn = (AA_TO_CODONS[aas[ci]] || []).filter(c => c !== codons[ci]);
+            for (const cand of syn) {
+              const replaced = coding.slice(0, ci * 3) + cand + coding.slice(ci * 3 + 3);
+              // Verify neither orientation of enz still matches at pos
+              if (pats.some(p => _enzymeMatchesAt(replaced, pos, p))) continue;
+              const diffBases = (cand[0] !== codons[ci][0] ? 1 : 0) + (cand[1] !== codons[ci][1] ? 1 : 0) + (cand[2] !== codons[ci][2] ? 1 : 0);
+              const score = diffBases * 2 - (weights[cand] || 0);
+              if (!bestMut || score < bestMut.score) {
+                bestMut = {
+                  enzyme: enz.name, siteSeq: enz.seq,
+                  cdsPos: pos + 1, aaPos: ci + 1, aa: aas[ci],
+                  codonChanges: [{ ci, from: codons[ci], to: cand }],
+                  diffBases, score, newCds: replaced
+                };
+              }
+            }
+          }
+          if (bestMut) removable.push(bestMut);
+        }
+      }
+
+      // 2. New 6+ bp sites introducible silently without changing AA
+      if (siteLen < 6) continue;
+      const existingPlasmidCuts = plasmidCutCounts[enz.name] || 0;
+      if (onlyUnique && existingPlasmidCuts > 0) continue;
+
+      const seenIntro = new Set();
+      for (const pat of pats) {
+        for (let pos = 0; pos <= coding.length - siteLen; pos++) {
+          if (_enzymeMatchesAt(coding, pos, pat)) continue; // already exists
+          const cStart = Math.floor(pos / 3);
+          const cEnd = Math.floor((pos + siteLen - 1) / 3);
+          if (cEnd >= nCodons) continue;
+
+          // Match each overlapping codon against the required slice of pat
+          const optionsPerCodon = [];
+          let possible = true;
+          for (let ci = cStart; ci <= cEnd; ci++) {
+            const syn = AA_TO_CODONS[aas[ci]] || [];
+            const matching = [];
+            for (const cand of syn) {
+              let ok = true;
+              for (let k = 0; k < 3; k++) {
+                const ntPos = ci * 3 + k;
+                if (ntPos >= pos && ntPos < pos + siteLen) {
+                  const pCh = pat[ntPos - pos];
+                  const bCh = cand[k];
+                  if (pCh !== bCh) {
+                    const set = IUPAC[pCh];
+                    if (!set || !set.includes(bCh)) { ok = false; break; }
+                  }
+                }
+              }
+              if (ok) matching.push(cand);
+            }
+            if (matching.length === 0) { possible = false; break; }
+            // Pick single best matching synonymous codon (fewest changes, highest host weight)
+            matching.sort((a, b) => {
+              const da = (a[0] !== codons[ci][0] ? 1 : 0) + (a[1] !== codons[ci][1] ? 1 : 0) + (a[2] !== codons[ci][2] ? 1 : 0);
+              const db = (b[0] !== codons[ci][0] ? 1 : 0) + (b[1] !== codons[ci][1] ? 1 : 0) + (b[2] !== codons[ci][2] ? 1 : 0);
+              return da - db || (weights[b] || 0) - (weights[a] || 0);
+            });
+            optionsPerCodon.push({ ci, from: codons[ci], to: matching[0] });
+          }
+          if (!possible) continue;
+
+          const changes = optionsPerCodon.filter(o => o.from !== o.to);
+          if (changes.length === 0) continue;
+          const key = `${enz.name}:${pos}`;
+          if (seenIntro.has(key)) continue;
+          seenIntro.add(key);
+
+          let newCds = coding;
+          let diffBases = 0;
+          changes.forEach(ch => {
+            newCds = newCds.slice(0, ch.ci * 3) + ch.to + newCds.slice(ch.ci * 3 + 3);
+            for (let k = 0; k < 3; k++) if (ch.from[k] !== ch.to[k]) diffBases++;
+          });
+          introducible.push({
+            enzyme: enz.name, siteSeq: enz.seq,
+            cdsPos: pos + 1, aaPos: changes[0].ci + 1, aa: aas[changes[0].ci],
+            codonChanges: changes, diffBases,
+            becomesUnique: existingPlasmidCuts === 0,
+            newCds
+          });
+        }
+      }
+    }
+
+    removable.sort((a, b) => a.cdsPos - b.cdsPos || a.enzyme.localeCompare(b.enzyme));
+    introducible.sort((a, b) => (b.becomesUnique ? 1 : 0) - (a.becomesUnique ? 1 : 0) || a.diffBases - b.diffBases || a.cdsPos - b.cdsPos);
+    return { removable, introducible: introducible.slice(0, 250) };
+  }
+
+  // --- Codon Modal UI Controller ---
+  const codonModal = $('codon-modal');
+  const codonTargetSel = $('codon-target-select');
+  const codonHostSel = $('codon-host-select');
+  const codonFrameSel = $('codon-frame-select');
+  const codonCustomWrap = $('codon-custom-wrap');
+  const codonCustomSeq = $('codon-custom-seq');
+  const codonKpiGrid = $('codon-kpi-grid');
+  const codonHeatmap = $('codon-heatmap');
+  const codonSwapBar = $('codon-swap-bar');
+  const codonUsageTbody = $('codon-usage-tbody');
+  const codonTableHint = $('codon-table-hint');
+  const codonOptResults = $('codon-opt-results');
+  const codonSilentSearch = $('codon-silent-search');
+  const codonSilentUnique = $('codon-silent-unique');
+  const codonSilentSummary = $('codon-silent-summary');
+  const codonRemCount = $('codon-rem-count');
+  const codonAddCount = $('codon-add-count');
+  const codonRemTbody = $('codon-rem-tbody');
+  const codonAddTbody = $('codon-add-tbody');
+
+  let _codonState = {
+    tab: 'inspect',        // 'inspect' | 'optimize' | 'silent'
+    targetKey: 'custom',   // 'feat:<idx>' | 'custom'
+    host: 'ecoli',
+    frame: 0,
+    selectedCodonIdx: -1,
+    lastOptResult: null,
+    lastSilentData: null
+  };
+
+  function _getCodonTargetInfo() {
+    const fullSeq = getSequence().toUpperCase();
+    const frame = _codonState.frame || 0;
+    if (_codonState.targetKey.startsWith('feat:')) {
+      const fIdx = parseInt(_codonState.targetKey.slice(5));
+      const f = features[fIdx];
+      if (f && fullSeq.length > 0) {
+        let raw = f.end >= f.start
+          ? fullSeq.slice(f.start - 1, f.end)
+          : fullSeq.slice(f.start - 1) + fullSeq.slice(0, f.end);
+        const isRev = f.direction === -1;
+        if (isRev) raw = revComp(raw);
+        const cds = cleanDnaSeq(raw.slice(frame));
+        return { isFeature: true, featIdx: fIdx, feat: f, isRev, frame, rawFull: raw, cds };
+      }
+    }
+    const raw = cleanDnaSeq(codonCustomSeq?.value || '');
+    return { isFeature: false, featIdx: -1, feat: null, isRev: false, frame, rawFull: raw, cds: raw.slice(frame) };
+  }
+
+  function _applyCdsToTarget(newCodingSlice, toastMsg) {
+    const info = _getCodonTargetInfo();
+    if (!info.cds.length) return;
+    const prefix = info.rawFull.slice(0, info.frame);
+    const suffix = info.rawFull.slice(info.frame + newCodingSlice.length);
+    const newFeatureOriented = prefix + newCodingSlice + suffix;
+
+    if (!info.isFeature) {
+      if (codonCustomSeq) codonCustomSeq.value = newFeatureOriented;
+      _refreshCodonView();
+      showToast(toastMsg || 'Updated custom CDS sequence', 'success');
+      return;
+    }
+
+    const fullSeq = getSequence().toUpperCase();
+    const f = info.feat;
+    const replacementTop = info.isRev ? revComp(newFeatureOriented) : newFeatureOriented;
+    let updatedPlasmid;
+    if (f.end >= f.start) {
+      updatedPlasmid = fullSeq.slice(0, f.start - 1) + replacementTop + fullSeq.slice(f.end);
+    } else {
+      const tailLen = fullSeq.length - (f.start - 1);
+      updatedPlasmid = replacementTop.slice(tailLen) + fullSeq.slice(f.end, f.start - 1) + replacementTop.slice(0, tailLen);
+    }
+    pushUndo();
+    $seqInput.value = updatedPlasmid;
+    const seqInfoEl = $('seq-info');
+    if (seqInfoEl) { seqInfoEl.textContent = updatedPlasmid.length + ' bp detected'; seqInfoEl.style.color = ''; }
+    renderPrimerList();
+    render();
+    saveAllProjects();
+    _refreshCodonView();
+    showToast(toastMsg || `Applied silent edit to "${f.name}" (Ctrl+Z to undo)`, 'success');
+  }
+
+  function _populateCodonTargetSelect(preferredFeatIdx) {
+    const seq = getSequence();
+    let opts = '';
+    const cdsFeats = features.map((f, idx) => ({ f, idx }))
+      .filter(({ f }) => seq.length > 0 && (f.end >= f.start ? f.end - f.start + 1 : seq.length - f.start + 1 + f.end) >= 9);
+    cdsFeats.forEach(({ f, idx }) => {
+      const len = f.end >= f.start ? f.end - f.start + 1 : seq.length - f.start + 1 + f.end;
+      const dir = f.direction === -1 ? ' \u2190' : ' \u2192';
+      opts += `<option value="feat:${idx}">${escHtml(f.name)} (${f.type}, ${len.toLocaleString()} bp${dir})</option>`;
+    });
+    opts += '<option value="custom">Custom pasted CDS sequence…</option>';
+    codonTargetSel.innerHTML = opts;
+
+    if (preferredFeatIdx != null && preferredFeatIdx >= 0 && cdsFeats.some(x => x.idx === preferredFeatIdx)) {
+      _codonState.targetKey = `feat:${preferredFeatIdx}`;
+    } else if (cdsFeats.length > 0) {
+      const best = cdsFeats.find(x => x.f.type === 'gene' || x.f.type === 'resistance') || cdsFeats[0];
+      _codonState.targetKey = `feat:${best.idx}`;
+    } else {
+      _codonState.targetKey = 'custom';
+    }
+    codonTargetSel.value = _codonState.targetKey;
+    codonCustomWrap.style.display = _codonState.targetKey === 'custom' ? '' : 'none';
+  }
+
+  function _renderCodonInspector(info) {
+    if (!info.cds || info.cds.length < 6) {
+      codonKpiGrid.innerHTML = '';
+      codonHeatmap.innerHTML = '<div class="cl-diag-empty" style="width:100%">Select a coding feature (with DNA sequence loaded) or paste a CDS sequence above to analyze codon usage.</div>';
+      codonSwapBar.style.display = 'none';
+      codonUsageTbody.innerHTML = '';
+      return;
+    }
+    const a = analyzeCodonUsage(info.cds, _codonState.host);
+    const caiCls = a.cai >= 0.75 ? 'good' : a.cai >= 0.55 ? 'warn' : 'bad';
+    const rareCls = a.rarePct <= 5 ? 'good' : a.rarePct <= 12 ? 'warn' : 'bad';
+    const gcCls = (a.gcPct >= 40 && a.gcPct <= 60) ? 'good' : 'warn';
+
+    codonKpiGrid.innerHTML = `
+      <div class="codon-kpi">
+        <span class="codon-kpi-lbl">CAI (${escHtml(a.hostName)})</span>
+        <span class="codon-kpi-val ${caiCls}">${a.cai.toFixed(3)}</span>
+        <span class="codon-kpi-sub">${a.cai >= 0.75 ? 'Well adapted' : a.cai >= 0.55 ? 'Moderate adaptation' : 'Low adaptation'}</span>
+      </div>
+      <div class="codon-kpi">
+        <span class="codon-kpi-lbl">GC / GC3 Content</span>
+        <span class="codon-kpi-val ${gcCls}">${a.gcPct.toFixed(1)}%</span>
+        <span class="codon-kpi-sub">3rd position GC3: ${a.gc3Pct.toFixed(1)}%</span>
+      </div>
+      <div class="codon-kpi">
+        <span class="codon-kpi-lbl">Rare Codons (&lt;15%)</span>
+        <span class="codon-kpi-val ${rareCls}">${a.rareCount}</span>
+        <span class="codon-kpi-sub">${a.rarePct.toFixed(1)}% of ${a.nCodons} codons</span>
+      </div>
+      <div class="codon-kpi">
+        <span class="codon-kpi-lbl">Protein Properties</span>
+        <span class="codon-kpi-val">${a.mwKda.toFixed(1)} kDa</span>
+        <span class="codon-kpi-sub">${a.nCodons} aa &middot; pI ${a.pI.toFixed(2)}</span>
+      </div>
+    `;
+
+    // Render codon heatmap chips
+    codonHeatmap.innerHTML = a.codons.map(c => {
+      const sel = c.idx === _codonState.selectedCodonIdx ? ' selected' : '';
+      return `<button type="button" class="codon-chip ${c.tier}${sel}" data-cidx="${c.idx}" title="#${c.idx + 1} ${c.aa} (${c.codon}) — Host rel. freq ${(c.relFreq * 100).toFixed(0)}%, weight w=${c.weight.toFixed(2)}"><span>${c.codon}</span><span class="cc-aa">${c.aa}${c.idx + 1}</span></button>`;
+    }).join('');
+
+    // Render inline codon swapper if a codon is selected
+    if (_codonState.selectedCodonIdx >= 0 && _codonState.selectedCodonIdx < a.codons.length) {
+      const c = a.codons[_codonState.selectedCodonIdx];
+      const syn = [...(AA_TO_CODONS[c.aa] || [c.codon])].sort((x, y) => (a.weights[y] || 0) - (a.weights[x] || 0));
+      codonSwapBar.style.display = 'flex';
+      codonSwapBar.innerHTML = `<span><strong>Codon #${c.idx + 1} (${c.aa})</strong> &mdash; swap silently:</span>` +
+        syn.map(s => `<button type="button" class="codon-swap-btn${s === c.codon ? ' current' : ''}" data-swap-codon="${s}">${s} <small style="opacity:.7">(${((a.relFreqs[s] || 0) * 100).toFixed(0)}%)</small></button>`).join('');
+    } else {
+      codonSwapBar.style.display = 'none';
+    }
+
+    // Synonymous usage table grouped by AA
+    codonTableHint.textContent = `${a.hostName} reference frequencies`;
+    const aaOrder = ['F','L','I','M','V','S','P','T','A','Y','H','Q','N','K','D','E','C','W','R','G','*'];
+    codonUsageTbody.innerHTML = aaOrder.map(aa => {
+      const syn = [...(AA_TO_CODONS[aa] || [])].sort((x, y) => (a.weights[y] || 0) - (a.weights[x] || 0));
+      const pills = syn.map(cod => {
+        const cnt = a.counts[cod] || 0;
+        const rf = (a.relFreqs[cod] || 0) * 100;
+        const cls = (cnt > 0 ? ' used' : '') + (syn.length > 1 && aa !== '*' && rf < 15 ? ' is-rare' : '');
+        return `<span class="codon-pill${cls}"><strong>${cod}</strong> <span>&times;${cnt}</span> <small style="color:var(--text-muted)">(${rf.toFixed(0)}%)</small></span>`;
+      }).join('');
+      return `<tr><td style="font-weight:700;width:44px;text-align:center">${aa === '*' ? 'Stop' : aa}</td><td>${pills}</td></tr>`;
+    }).join('');
+  }
+
+  function _renderCodonOptimizerResult(opt) {
+    if (!opt) {
+      codonOptResults.innerHTML = '<div class="cl-diag-empty">Select a coding sequence above and click <strong>Optimize Sequence</strong>.</div>';
+      return;
+    }
+    const o = opt.origAnalysis, n = opt.optAnalysis;
+    const origCods = o.codons.map(c => c.codon);
+    const newCods = n.codons.map(c => c.codon);
+    const diffHtml = newCods.map((c, i) => c !== origCods[i] ? `<span class="codon-diff-chg" title="Was ${origCods[i]} (${o.codons[i].aa}${i + 1})">${c}</span>` : c).join(' ');
+
+    codonOptResults.innerHTML = `
+      <div class="codon-kpi-grid">
+        <div class="codon-kpi">
+          <span class="codon-kpi-lbl">CAI Improvement</span>
+          <span class="codon-kpi-val good">${o.cai.toFixed(3)} &rarr; ${n.cai.toFixed(3)}</span>
+          <span class="codon-kpi-sub">${escHtml(n.hostName)}</span>
+        </div>
+        <div class="codon-kpi">
+          <span class="codon-kpi-lbl">Rare Codons</span>
+          <span class="codon-kpi-val good">${o.rareCount} &rarr; ${n.rareCount}</span>
+          <span class="codon-kpi-sub">${o.rarePct.toFixed(1)}% &rarr; ${n.rarePct.toFixed(1)}%</span>
+        </div>
+        <div class="codon-kpi">
+          <span class="codon-kpi-lbl">GC / GC3</span>
+          <span class="codon-kpi-val">${o.gcPct.toFixed(1)}% &rarr; ${n.gcPct.toFixed(1)}%</span>
+          <span class="codon-kpi-sub">GC3: ${o.gc3Pct.toFixed(1)}% &rarr; ${n.gc3Pct.toFixed(1)}%</span>
+        </div>
+        <div class="codon-kpi">
+          <span class="codon-kpi-lbl">Verification</span>
+          <span class="codon-kpi-val ${opt.proteinPreserved ? 'good' : 'bad'}">${opt.proteinPreserved ? '100% AA Match' : 'Mismatch!'}</span>
+          <span class="codon-kpi-sub">${opt.changedCodons} codons changed (${opt.identityPct.toFixed(1)}% nt ID)${opt.sitesRemoved > 0 ? ` &middot; ${opt.sitesRemoved} site(s) removed` : ''}</span>
+        </div>
+      </div>
+      <div class="codon-section-card">
+        <div class="codon-card-head">
+          <span>Optimized Coding Sequence <small style="font-weight:400;color:var(--text-muted)">(highlighted codons changed silently)</small></span>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn-sm btn-secondary" id="codon-copy-opt-btn">Copy DNA</button>
+            <button type="button" class="btn-sm btn-primary" id="codon-apply-opt-btn">Apply to Plasmid</button>
+          </div>
+        </div>
+        <div class="codon-diff-box">${diffHtml}</div>
+      </div>
+    `;
+    $('codon-copy-opt-btn')?.addEventListener('click', e => {
+      copyToClipboard(opt.optimizedSeq, e.target);
+      showToast(`Copied optimized CDS (${opt.optimizedSeq.length} bp)`, 'success');
+    });
+    $('codon-apply-opt-btn')?.addEventListener('click', () => {
+      _applyCdsToTarget(opt.optimizedSeq, `Applied codon-optimized sequence (CAI ${n.cai.toFixed(3)}) — Ctrl+Z to undo`);
+    });
+  }
+
+  function _renderSilentSites(info) {
+    if (!info.cds || info.cds.length < 6) {
+      codonRemCount.textContent = '0';
+      codonAddCount.textContent = '0';
+      codonRemTbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px">Load a coding sequence to scan silent sites.</td></tr>';
+      codonAddTbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px">Load a coding sequence to scan silent sites.</td></tr>';
+      return;
+    }
+    const res = findSilentRestrictionSites(info.cds, getSequence().toUpperCase(), _codonState.host, {
+      onlyUnique: !!codonSilentUnique?.checked,
+      search: codonSilentSearch?.value || ''
+    });
+    _codonState.lastSilentData = res;
+    codonRemCount.textContent = String(res.removable.length);
+    codonAddCount.textContent = String(res.introducible.length);
+    codonSilentSummary.textContent = `${res.removable.length} removable · ${res.introducible.length} introducible silently`;
+
+    const fmtChanges = chs => chs.map(c => `${c.from}&rarr;${c.to}`).join(', ');
+
+    codonRemTbody.innerHTML = res.removable.length === 0
+      ? '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px">No removable restriction sites found matching filter.</td></tr>'
+      : res.removable.map((r, i) => `<tr>
+          <td><strong>${escHtml(r.enzyme)}</strong> <small style="color:var(--text-muted)">${escHtml(r.siteSeq)}</small></td>
+          <td style="white-space:nowrap">${r.cdsPos} bp (${r.aa}${r.aaPos})</td>
+          <td class="codon-mut-code">${fmtChanges(r.codonChanges)}</td>
+          <td><button type="button" class="digest-copy-seq codon-apply-rem" data-idx="${i}">Remove</button></td>
+        </tr>`).join('');
+
+    codonAddTbody.innerHTML = res.introducible.length === 0
+      ? '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px">No introducible silent sites found matching filter.</td></tr>'
+      : res.introducible.map((r, i) => `<tr>
+          <td><strong>${escHtml(r.enzyme)}</strong>${r.becomesUnique ? '<span class="codon-uniq-tag">Unique</span>' : ''} <small style="color:var(--text-muted)">${escHtml(r.siteSeq)}</small></td>
+          <td style="white-space:nowrap">${r.cdsPos} bp (${r.aa}${r.aaPos})</td>
+          <td class="codon-mut-code">${fmtChanges(r.codonChanges)} (${r.diffBases} nt)</td>
+          <td><button type="button" class="digest-copy-seq codon-apply-add" data-idx="${i}">Introduce</button></td>
+        </tr>`).join('');
+  }
+
+  function _refreshCodonView() {
+    const info = _getCodonTargetInfo();
+    if (_codonState.tab === 'inspect') _renderCodonInspector(info);
+    else if (_codonState.tab === 'silent') _renderSilentSites(info);
+  }
+
+  function openCodonModal(featIdx) {
+    closeAllPopovers();
+    _codonState.selectedCodonIdx = -1;
+    _codonState.lastOptResult = null;
+    _populateCodonTargetSelect(featIdx);
+    codonHostSel.value = _codonState.host;
+    codonFrameSel.value = String(_codonState.frame);
+    _refreshCodonView();
+    codonModal.classList.add('open');
+  }
+
+  function closeCodonModal() {
+    closeModal(codonModal);
+  }
+
+  // Wire Codon Modal events
+  $('toolbar-codon')?.addEventListener('click', () => openCodonModal());
+  $('codon-close')?.addEventListener('click', closeCodonModal);
+  codonModal?.addEventListener('click', e => { if (e.target === codonModal) closeCodonModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && codonModal?.classList.contains('open')) {
+      e.preventDefault(); closeCodonModal();
+    }
+  });
+
+  $('codon-tab-toggle')?.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _codonState.tab = btn.dataset.ctab;
+      $('codon-tab-toggle').querySelectorAll('button').forEach(b => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-selected', String(b === btn));
+      });
+      ['inspect', 'optimize', 'silent'].forEach(t => {
+        $(`codon-pane-${t}`)?.classList.toggle('active', t === _codonState.tab);
+      });
+      _refreshCodonView();
+    });
+  });
+
+  codonTargetSel?.addEventListener('change', () => {
+    _codonState.targetKey = codonTargetSel.value;
+    _codonState.selectedCodonIdx = -1;
+    _codonState.lastOptResult = null;
+    codonCustomWrap.style.display = _codonState.targetKey === 'custom' ? '' : 'none';
+    _refreshCodonView();
+  });
+  codonHostSel?.addEventListener('change', () => {
+    _codonState.host = codonHostSel.value;
+    _refreshCodonView();
+  });
+  codonFrameSel?.addEventListener('change', () => {
+    _codonState.frame = parseInt(codonFrameSel.value) || 0;
+    _codonState.selectedCodonIdx = -1;
+    _refreshCodonView();
+  });
+  codonCustomSeq?.addEventListener('input', () => {
+    _codonState.selectedCodonIdx = -1;
+    _refreshCodonView();
+  });
+
+  codonHeatmap?.addEventListener('click', e => {
+    const chip = e.target.closest('.codon-chip');
+    if (!chip) return;
+    const ci = parseInt(chip.dataset.cidx);
+    _codonState.selectedCodonIdx = _codonState.selectedCodonIdx === ci ? -1 : ci;
+    _renderCodonInspector(_getCodonTargetInfo());
+  });
+
+  codonSwapBar?.addEventListener('click', e => {
+    const btn = e.target.closest('.codon-swap-btn');
+    if (!btn) return;
+    const newCod = btn.dataset.swapCodon;
+    const ci = _codonState.selectedCodonIdx;
+    const info = _getCodonTargetInfo();
+    if (!newCod || ci < 0 || !info.cds) return;
+    const nCodons = Math.floor(info.cds.length / 3);
+    const coding = info.cds.slice(0, nCodons * 3);
+    const updated = coding.slice(0, ci * 3) + newCod + coding.slice(ci * 3 + 3);
+    _applyCdsToTarget(updated, `Swapped codon #${ci + 1} to ${newCod} silently`);
+  });
+
+  $('codon-opt-run-btn')?.addEventListener('click', () => {
+    const info = _getCodonTargetInfo();
+    if (!info.cds || info.cds.length < 6) {
+      showToast('Select a coding feature or paste a CDS sequence first', 'error');
+      return;
+    }
+    const avoidEnzymes = [...document.querySelectorAll('.codon-avoid-enz:checked')].map(el => el.value);
+    const res = optimizeCodonSequence(info.cds, _codonState.host, {
+      strategy: $('codon-opt-strategy')?.value || 'balanced',
+      avoidEnzymes,
+      avoidHomopoly: !!$('codon-opt-homopoly')?.checked,
+      gcMin: parseFloat($('codon-opt-gc-min')?.value) || 40,
+      gcMax: parseFloat($('codon-opt-gc-max')?.value) || 60
+    });
+    _codonState.lastOptResult = res;
+    _renderCodonOptimizerResult(res);
+  });
+
+  codonSilentSearch?.addEventListener('input', () => _renderSilentSites(_getCodonTargetInfo()));
+  codonSilentUnique?.addEventListener('change', () => _renderSilentSites(_getCodonTargetInfo()));
+
+  codonRemTbody?.addEventListener('click', e => {
+    const btn = e.target.closest('.codon-apply-rem');
+    if (!btn) return;
+    const item = _codonState.lastSilentData?.removable?.[parseInt(btn.dataset.idx)];
+    if (item) _applyCdsToTarget(item.newCds, `Silently removed ${item.enzyme} site at ${item.aa}${item.aaPos}`);
+  });
+
+  codonAddTbody?.addEventListener('click', e => {
+    const btn = e.target.closest('.codon-apply-add');
+    if (!btn) return;
+    const item = _codonState.lastSilentData?.introducible?.[parseInt(btn.dataset.idx)];
+    if (item) _applyCdsToTarget(item.newCds, `Silently introduced ${item.enzyme} site at ${item.aa}${item.aaPos}`);
   });
 
   // --- Feature Style Theme Modal ---
