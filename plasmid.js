@@ -711,7 +711,8 @@
 
     function wrapPos(raw) {
       if (isCirc) return ((raw % seqLen) + seqLen) % seqLen + 1;
-      return Math.max(1, Math.min(raw + 1, seqLen));
+      if (raw <= 0 || raw >= seqLen) return null;
+      return raw + 1;
     }
 
     const re = reToRegex(enzyme.seq);
@@ -719,7 +720,10 @@
     let m;
     // Forward strand - cut position on 5′ strand
     while ((m = re.exec(searchSeq)) !== null) {
-      positions.push(wrapPos(m.index + enzyme.cut));
+      if (m.index < seqLen) {
+        const p = wrapPos(m.index + enzyme.cut);
+        if (p !== null) positions.push(p);
+      }
       re.lastIndex = m.index + 1;
     }
     // Reverse complement - only if recognition seq is not a palindrome
@@ -731,7 +735,10 @@
       // where cut3 defaults to siteLen - cut for standard enzymes
       const c3 = enzyme.cut3 != null ? enzyme.cut3 : siteLen - enzyme.cut;
       while ((m = reRc.exec(searchSeq)) !== null) {
-        positions.push(wrapPos(m.index + siteLen - c3));
+        if (m.index < seqLen) {
+          const p = wrapPos(m.index + siteLen - c3);
+          if (p !== null) positions.push(p);
+        }
         reRc.lastIndex = m.index + 1;
       }
     }
@@ -1197,9 +1204,15 @@
     mapRotation = s.mapRotation || 0;
     inputMode = s.inputMode;
     if (s.viewMode) setViewMode(s.viewMode);
-    $plasmidName.value = s.plasmidName;
-    $seqLength.value = s.seqLength;
-    $seqInput.value = s.seqInput;
+    $plasmidName.value = s.plasmidName || 'Untitled';
+    $seqLength.value = s.seqLength || '3000';
+    $seqInput.value = s.seqInput || '';
+    const seqInfoEl = $('seq-info');
+    if (seqInfoEl) {
+      const detectedLen = getSequence().length;
+      seqInfoEl.textContent = detectedLen > 0 ? detectedLen + ' bp detected' : '';
+      seqInfoEl.style.color = '';
+    }
 
     // Sync all UI controls
     $radiusSlider.value = R;
@@ -1389,11 +1402,21 @@
   });
 
   function updateReFinderBtn() {
-    const show = inputMode === 'sequence' && getSequence().length > 0;
-    const btn = $('open-re-finder');
-    const div = $('re-divider');
-    if (btn) btn.style.display = show ? '' : 'none';
-    if (div) div.style.display = show ? '' : 'none';
+    const hasSeq = getSequence().length > 0;
+    const findBtn = $('open-re-finder');
+    const digBtn = $('open-digest-btn');
+    if (findBtn) {
+      findBtn.classList.toggle('re-needs-seq', !hasSeq);
+      findBtn.title = hasSeq
+        ? 'Search for restriction enzyme cut sites in the sequence'
+        : 'Requires a DNA sequence (paste in Sequence mode or import a file)';
+    }
+    if (digBtn) {
+      digBtn.classList.toggle('re-needs-seq', !hasSeq);
+      digBtn.title = hasSeq
+        ? 'Create a restriction digestion map and virtual agarose gel'
+        : 'Requires a DNA sequence (paste in Sequence mode or import a file)';
+    }
   }
 
   $seqLength.addEventListener('input', () => {
@@ -7584,9 +7607,10 @@
       return;
     }
 
-    // Don't intercept other keys when typing in an input/textarea/select
+    // Don't intercept other keys when typing in an input/textarea/select or when digest modal is open
     const tag = e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if ($('digest-modal')?.classList.contains('open')) return;
 
     // --- Sidebar list keyboard navigation ---
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -7721,6 +7745,12 @@
       return;
     }
 
+    if ((e.key === 'd' || e.key === 'D') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (typeof openDigestModal === 'function') openDigestModal();
+      return;
+    }
+
     if (e.key === 'r' || e.key === 'R') {
       if (mapRotation !== 0) {
         pushUndo();
@@ -7791,8 +7821,16 @@
     };
   }
 
+  // Built-in sequences for bundled plasmid templates (from examples/)
+  const TEMPLATE_SEQS = {
+    pUC19: "TCGCGCGTTTCGGTGATGACGGTGAAAACCTCTGACACATGCAGCTCCCGGAGACGGTCACAGCTTGTCTGTAAGCGGATGCCGGGAGCAGACAAGCCCGTCAGGGCGCGTCAGCGGGTGTTGGCGGGTGTCGGGGCTGGCTTAACTATGCGGCATCAGAGCAGATTGTACTGAGAGTGCACCATATGCGGTGTGAAATACCGCACAGATGCGTAAGGAGAAAATACCGCATCAGGCGCCATTCGCCATTCAGGCTGCGCAACTGTTGGGAAGGGCGATCGGTGCGGGCCTCTTCGCTATTACGCCAGCTGGCGAAAGGGGGATGTGCTGCAAGGCGATTAAGTTGGGTAACGCCAGGGTTTTCCCAGTCACGACGTTGTAAAACGACGGCCAGTGAATTCGAGCTCGGTACCCGGGGATCCTCTAGAGTCGACCTGCAGGCATGCAAGCTTGGCGTAATCATGGTCATAGCTGTTTCCTGTGTGAAATTGTTATCCGCTCACAATTCCACACAACATACGAGCCGGAAGCATAAAGTGTAAAGCCTGGGGTGCCTAATGAGTGAGCTAACTCACATTAATTGCGTTGCGCTCACTGCCCGCTTTCCAGTCGGGAAACCTGTCGTGCCAGCTGCATTAATGAATCGGCCAACGCGCGGGGAGAGGCGGTTTGCGTATTGGGCGCTCTTCCGCTTCCTCGCTCACTGACTCGCTGCGCTCGGTCGTTCGGCTGCGGCGAGCGGTATCAGCTCACTCAAAGGCGGTAATACGGTTATCCACAGAATCAGGGGATAACGCAGGAAAGAACATGTGAGCAAAAGGCCAGCAAAAGGCCAGGAACCGTAAAAAGGCCGCGTTGCTGGCGTTTTTCCATAGGCTCCGCCCCCCTGACGAGCATCACAAAAATCGACGCTCAAGTCAGAGGTGGCGAAACCCGACAGGACTATAAAGATACCAGGCGTTTCCCCCTGGAAGCTCCCTCGTGCGCTCTCCTGTTCCGACCCTGCCGCTTACCGGATACCTGTCCGCCTTTCTCCCTTCGGGAAGCGTGGCGCTTTCTCATAGCTCACGCTGTAGGTATCTCAGTTCGGTGTAGGTCGTTCGCTCCAAGCTGGGCTGTGTGCACGAACCCCCCGTTCAGCCCGACCGCTGCGCCTTATCCGGTAACTATCGTCTTGAGTCCAACCCGGTAAGACACGACTTATCGCCACTGGCAGCAGCCACTGGTAACAGGATTAGCAGAGCGAGGTATGTAGGCGGTGCTACAGAGTTCTTGAAGTGGTGGCCTAACTACGGCTACACTAGAAGAACAGTATTTGGTATCTGCGCTCTGCTGAAGCCAGTTACCTTCGGAAAAAGAGTTGGTAGCTCTTGATCCGGCAAACAAACCACCGCTGGTAGCGGTGGTTTTTTTGTTTGCAAGCAGCAGATTACGCGCAGAAAAAAAGGATCTCAAGAAGATCCTTTGATCTTTTCTACGGGGTCTGACGCTCAGTGGAACGAAAACTCACGTTAAGGGATTTTGGTCATGAGATTATCAAAAAGGATCTTCACCTAGATCCTTTTAAATTAAAAATGAAGTTTTAAATCAATCTAAAGTATATATGAGTAAACTTGGTCTGACAGTTACCAATGCTTAATCAGTGAGGCACCTATCTCAGCGATCTGTCTATTTCGTTCATCCATAGTTGCCTGACTCCCCGTCGTGTAGATAACTACGATACGGGAGGGCTTACCATCTGGCCCCAGTGCTGCAATGATACCGCGAGACCCACGCTCACCGGCTCCAGATTTATCAGCAATAAACCAGCCAGCCGGAAGGGCCGAGCGCAGAAGTGGTCCTGCAACTTTATCCGCCTCCATCCAGTCTATTAATTGTTGCCGGGAAGCTAGAGTAAGTAGTTCGCCAGTTAATAGTTTGCGCAACGTTGTTGCCATTGCTACAGGCATCGTGGTGTCACGCTCGTCGTTTGGTATGGCTTCATTCAGCTCCGGTTCCCAACGATCAAGGCGAGTTACATGATCCCCCATGTTGTGCAAAAAAGCGGTTAGCTCCTTCGGTCCTCCGATCGTTGTCAGAAGTAAGTTGGCCGCAGTGTTATCACTCATGGTTATGGCAGCACTGCATAATTCTCTTACTGTCATGCCATCCGTAAGATGCTTTTCTGTGACTGGTGAGTACTCAACCAAGTCATTCTGAGAATAGTGTATGCGGCGACCGAGTTGCTCTTGCCCGGCGTCAATACGGGATAATACCGCGCCACATAGCAGAACTTTAAAAGTGCTCATCATTGGAAAACGTTCTTCGGGGCGAAAACTCTCAAGGATCTTACCGCTGTTGAGATCCAGTTCGATGTAACCCACTCGTGCACCCAACTGATCTTCAGCATCTTTTACTTTCACCAGCGTTTCTGGGTGAGCAAAAACAGGAAGGCAAAATGCCGCAAAAAAGGGAATAAGGGCGACACGGAAATGTTGAATACTCATACTCTTCCTTTTTCAATATTATTGAAGCATTTATCAGGGTTATTGTCTCATGAGCGGATACATATTTGAATGTATTTAGAAAAATAAACAAATAGGGGTTCCGCGCACATTTCCCCGAAAAGTGCCACCTGACGTCTAAGAAACCATTATTATCATGACATTAACCTATAAAAATAGGCGTATCACGAGGCCCTTTCGTC",
+    'pET-28a': "ATCCGGATATAGTTCCTCCTTTCAGCAAAAAACCCCTCAAGACCCGTTTAGAGGCCCCAAGGGGTTATGCTAGTTATTGCTCAGCGGTGGCAGCAGCCAACTCAGCTTCCTTTCGGGCTTTGTTAGCAGCCGGATCTCAGTGGTGGTGGTGGTGGTGCTCGAGTGCGGCCGCAAGCTTGTCGACGGAGCTCGAATTCGGATCCGCGACCCATTTGCTGTCCACCAGTCATGCTAGCCATATGGCTGCCGCGCGGCACCAGGCCGCTGCTGTGATGATGATGATGATGGCTGCTGCCCATGGTATATCTCCTTCTTAAAGTTAAACAAAATTATTTCTAGAGGGGAATTGTTATCCGCTCACAATTCCCCTATAGTGAGTCGTATTAATTTCGCGGGATCGAGATCTCGATCCTCTACGCCGGACGCATCGTGGCCGGCATCACCGGCGCCACAGGTGCGGTTGCTGGCGCCTATATCGCCGACATCACCGATGGGGAAGATCGGGCTCGCCACTTCGGGCTCATGAGCGCTTGTTTCGGCGTGGGTATGGTGGCAGGCCCCGTGGCCGGGGGACTGTTGGGCGCCATCTCCTTGCATGCACCATTCCTTGCGGCGGCGGTGCTCAACGGCCTCAACCTACTACTGGGCTGCTTCCTAATGCAGGAGTCGCATAAGGGAGAGCGTCGAGATCCCGGACACCATCGAATGGCGCAAAACCTTTCGCGGTATGGCATGATAGCGCCCGGAAGAGAGTCAATTCAGGGTGGTGAATGTGAAACCAGTAACGTTATACGATGTCGCAGAGTATGCCGGTGTCTCTTATCAGACCGTTTCCCGCGTGGTGAACCAGGCCAGCCACGTTTCTGCGAAAACGCGGGAAAAAGTGGAAGCGGCGATGGCGGAGCTGAATTACATTCCCAACCGCGTGGCACAACAACTGGCGGGCAAACAGTCGTTGCTGATTGGCGTTGCCACCTCCAGTCTGGCCCTGCACGCGCCGTCGCAAATTGTCGCGGCGATTAAATCTCGCGCCGATCAACTGGGTGCCAGCGTGGTGGTGTCGATGGTAGAACGAAGCGGCGTCGAAGCCTGTAAAGCGGCGGTGCACAATCTTCTCGCGCAACGCGTCAGTGGGCTGATCATTAACTATCCGCTGGATGACCAGGATGCCATTGCTGTGGAAGCTGCCTGCACTAATGTTCCGGCGTTATTTCTTGATGTCTCTGACCAGACACCCATCAACAGTATTATTTTCTCCCATGAAGACGGTACGCGACTGGGCGTGGAGCATCTGGTCGCATTGGGTCACCAGCAAATCGCGCTGTTAGCGGGCCCATTAAGTTCTGTCTCGGCGCGTCTGCGTCTGGCTGGCTGGCATAAATATCTCACTCGCAATCAAATTCAGCCGATAGCGGAACGGGAAGGCGACTGGAGTGCCATGTCCGGTTTTCAACAAACCATGCAAATGCTGAATGAGGGCATCGTTCCCACTGCGATGCTGGTTGCCAACGATCAGATGGCGCTGGGCGCAATGCGCGCCATTACCGAGTCCGGGCTGCGCGTTGGTGCGGATATCTCGGTAGTGGGATACGACGATACCGAAGACAGCTCATGTTATATCCCGCCGTTAACCACCATCAAACAGGATTTTCGCCTGCTGGGGCAAACCAGCGTGGACCGCTTGCTGCAACTCTCTCAGGGCCAGGCGGTGAAGGGCAATCAGCTGTTGCCCGTCTCACTGGTGAAAAGAAAAACCACCCTGGCGCCCAATACGCAAACCGCCTCTCCCCGCGCGTTGGCCGATTCATTAATGCAGCTGGCACGACAGGTTTCCCGACTGGAAAGCGGGCAGTGAGCGCAACGCAATTAATGTAAGTTAGCTCACTCATTAGGCACCGGGATCTCGACCGATGCCCTTGAGAGCCTTCAACCCAGTCAGCTCCTTCCGGTGGGCGCGGGGCATGACTATCGTCGCCGCACTTATGACTGTCTTCTTTATCATGCAACTCGTAGGACAGGTGCCGGCAGCGCTCTGGGTCATTTTCGGCGAGGACCGCTTTCGCTGGAGCGCGACGATGATCGGCCTGTCGCTTGCGGTATTCGGAATCTTGCACGCCCTCGCTCAAGCCTTCGTCACTGGTCCCGCCACCAAACGTTTCGGCGAGAAGCAGGCCATTATCGCCGGCATGGCGGCCCCACGGGTGCGCATGATCGTGCTCCTGTCGTTGAGGACCCGGCTAGGCTGGCGGGGTTGCCTTACTGGTTAGCAGAATGAATCACCGATACGCGAGCGAACGTGAAGCGACTGCTGCTGCAAAACGTCTGCGACCTGAGCAACAACATGAATGGTCTTCGGTTTCCGTGTTTCGTAAAGTCTGGAAACGCGGAAGTCAGCGCCCTGCACCATTATGTTCCGGATCTGCATCGCAGGATGCTGCTGGCTACCCTGTGGAACACCTACATCTGTATTAACGAAGCGCTGGCATTGACCCTGAGTGATTTTTCTCTGGTCCCGCCGCATCCATACCGCCAGTTGTTTACCCTCACAACGTTCCAGTAACCGGGCATGTTCATCATCAGTAACCCGTATCGTGAGCATCCTCTCTCGTTTCATCGGTATCATTACCCCCATGAACAGAAATCCCCCTTACACGGAGGCATCAGTGACCAAACAGGAAAAAACCGCCCTTAACATGGCCCGCTTTATCAGAAGCCAGACATTAACGCTTCTGGAGAAACTCAACGAGCTGGACGCGGATGAACAGGCAGACATCTGTGAATCGCTTCACGACCACGCTGATGAGCTTTACCGCAGCTGCCTCGCGCGTTTCGGTGATGACGGTGAAAACCTCTGACACATGCAGCTCCCGGAGACGGTCACAGCTTGTCTGTAAGCGGATGCCGGGAGCAGACAAGCCCGTCAGGGCGCGTCAGCGGGTGTTGGCGGGTGTCGGGGCGCAGCCATGACCCAGTCACGTAGCGATAGCGGAGTGTATACTGGCTTAACTATGCGGCATCAGAGCAGATTGTACTGAGAGTGCACCATATATGCGGTGTGAAATACCGCACAGATGCGTAAGGAGAAAATACCGCATCAGGCGCTCTTCCGCTTCCTCGCTCACTGACTCGCTGCGCTCGGTCGTTCGGCTGCGGCGAGCGGTATCAGCTCACTCAAAGGCGGTAATACGGTTATCCACAGAATCAGGGGATAACGCAGGAAAGAACATGTGAGCAAAAGGCCAGCAAAAGGCCAGGAACCGTAAAAAGGCCGCGTTGCTGGCGTTTTTCCATAGGCTCCGCCCCCCTGACGAGCATCACAAAAATCGACGCTCAAGTCAGAGGTGGCGAAACCCGACAGGACTATAAAGATACCAGGCGTTTCCCCCTGGAAGCTCCCTCGTGCGCTCTCCTGTTCCGACCCTGCCGCTTACCGGATACCTGTCCGCCTTTCTCCCTTCGGGAAGCGTGGCGCTTTCTCATAGCTCACGCTGTAGGTATCTCAGTTCGGTGTAGGTCGTTCGCTCCAAGCTGGGCTGTGTGCACGAACCCCCCGTTCAGCCCGACCGCTGCGCCTTATCCGGTAACTATCGTCTTGAGTCCAACCCGGTAAGACACGACTTATCGCCACTGGCAGCAGCCACTGGTAACAGGATTAGCAGAGCGAGGTATGTAGGCGGTGCTACAGAGTTCTTGAAGTGGTGGCCTAACTACGGCTACACTAGAAGGACAGTATTTGGTATCTGCGCTCTGCTGAAGCCAGTTACCTTCGGAAAAAGAGTTGGTAGCTCTTGATCCGGCAAACAAACCACCGCTGGTAGCGGTGGTTTTTTTGTTTGCAAGCAGCAGATTACGCGCAGAAAAAAAGGATCTCAAGAAGATCCTTTGATCTTTTCTACGGGGTCTGACGCTCAGTGGAACGAAAACTCACGTTAAGGGATTTTGGTCATGAACAATAAAACTGTCTGCTTACATAAACAGTAATACAAGGGGTGTTATGAGCCATATTCAACGGGAAACGTCTTGCTCTAGGCCGCGATTAAATTCCAACATGGATGCTGATTTATATGGGTATAAATGGGCTCGCGATAATGTCGGGCAATCAGGTGCGACAATCTATCGATTGTATGGGAAGCCCGATGCGCCAGAGTTGTTTCTGAAACATGGCAAAGGTAGCGTTGCCAATGATGTTACAGATGAGATGGTCAGACTAAACTGGCTGACGGAATTTATGCCTCTTCCGACCATCAAGCATTTTATCCGTACTCCTGATGATGCATGGTTACTCACCACTGCGATCCCCGGGAAAACAGCATTCCAGGTATTAGAAGAATATCCTGATTCAGGTGAAAATATTGTTGATGCGCTGGCAGTGTTCCTGCGCCGGTTGCATTCGATTCCTGTTTGTAATTGTCCTTTTAACAGCGATCGCGTATTTCGTCTCGCTCAGGCGCAATCACGAATGAATAACGGTTTGGTTGATGCGAGTGATTTTGATGACGAGCGTAATGGCTGGCCTGTTGAACAAGTCTGGAAAGAAATGCATAAACTTTTGCCATTCTCACCGGATTCAGTCGTCACTCATGGTGATTTCTCACTTGATAACCTTATTTTTGACGAGGGGAAATTAATAGGTTGTATTGATGTTGGACGAGTCGGAATCGCAGACCGATACCAGGATCTTGCCATCCTATGGAACTGCCTCGGTGAGTTTTCTCCTTCATTACAGAAACGGCTTTTTCAAAAATATGGTATTGATAATCCTGATATGAATAAATTGCAGTTTCATTTGATGCTCGATGAGTTTTTCTAAGAATTAATTCATGAGCGGATACATATTTGAATGTATTTAGAAAAATAAACAAATAGGGGTTCCGCGCACATTTCCCCGAAAAGTGCCACCTGAAATTGTAAACGTTAATATTTTGTTAAAATTCGCGTTAAATTTTTGTTAAATCAGCTCATTTTTTAACCAATAGGCCGAAATCGGCAAAATCCCTTATAAATCAAAAGAATAGACCGAGATAGGGTTGAGTGTTGTTCCAGTTTGGAACAAGAGTCCACTATTAAAGAACGTGGACTCCAACGTCAAAGGGCGAAAAACCGTCTATCAGGGCGATGGCCCACTACGTGAACCATCACCCTAATCAAGTTTTTTGGGGTCGAGGTGCCGTAAAGCACTAAATCGGAACCCTAAAGGGAGCCCCCGATTTAGAGCTTGACGGGGAAAGCCGGCGAACGTGGCGAGAAAGGAAGGGAAGAAAGCGAAAGGAGCGGGCGCTAGGGCGCTGGCAAGTGTAGCGGTCACGCTGCGCGTAACCACCACACCCGCCGCGCTTAATGCGCCGCTACAGGGCGCGTCCCATTCGCCA",
+  };
+
   function getDefaultState(name) {
     const s = getBlankState(name || 'pUC19', '2686');
+    s.inputMode = 'sequence';
+    s.seqInput = TEMPLATE_SEQS.pUC19;
     s.features = [
       { name:'lacZ-alpha', type:'gene', start:396, end:816, direction:1, color:'#16a34a', ...FEATURE_DEFAULTS },
       { name:'Amp(R)', type:'resistance', start:1629, end:2489, direction:-1, color:'#db2777', ...FEATURE_DEFAULTS },
@@ -7800,7 +7838,7 @@
       { name:'lac promoter', type:'promoter', start:210, end:395, direction:1, color:'#ea580c', ...FEATURE_DEFAULTS },
     ];
     s.markers = [
-      { name:'EcoRI', position:450, color:'#dc2626', ...MARKER_DEFAULTS, outerText:'EcoRI', innerText:'450' },
+      { name:'EcoRI', position:397, color:'#dc2626', ...MARKER_DEFAULTS, outerText:'EcoRI', innerText:'397' },
     ];
     return s;
   }
@@ -7823,7 +7861,9 @@
     }),
     'pET-28a': () => ({
       ...getBlankState('pET-28a(+)'),
+      inputMode: 'sequence',
       seqLength: '5369',
+      seqInput: TEMPLATE_SEQS['pET-28a'],
       features: [
         { name:'T7 promoter', type:'promoter', start:370, end:386, direction:1, color:'#ea580c', ...FEATURE_DEFAULTS },
         { name:'His-tag', type:'gene', start:270, end:287, direction:1, color:'#0891b2', ...FEATURE_DEFAULTS },
@@ -7834,8 +7874,8 @@
         { name:'lacI', type:'gene', start:773, end:1855, direction:1, color:'#16a34a', ...FEATURE_DEFAULTS },
       ],
       markers: [
-        { name:'NcoI', position:296, color:'#dc2626', ...MARKER_DEFAULTS, outerText:'NcoI', innerText:'296' },
-        { name:'XhoI', position:158, color:'#ea580c', ...MARKER_DEFAULTS, outerText:'XhoI', innerText:'158' },
+        { name:'NcoI', position:297, color:'#dc2626', ...MARKER_DEFAULTS, outerText:'NcoI', innerText:'297' },
+        { name:'XhoI', position:159, color:'#ea580c', ...MARKER_DEFAULTS, outerText:'XhoI', innerText:'159' },
       ],
     }),
     'Empty (3 kb)': () => getBlankState('Untitled'),
@@ -7851,8 +7891,9 @@
 
   function loadProjectState(idx) {
     if (!projects[idx]) return;
-    // Close RE panel if open when switching plasmids
+    // Close RE panel or digest modal if open when switching plasmids
     if ($panel.classList.contains('re-expanded')) closeReModal();
+    if ($('digest-modal')?.classList.contains('open') && typeof closeDigestModal === 'function') closeDigestModal();
     activeProjectIdx = idx;
     restoreState(projects[idx].state);
     undoStack = projects[idx].undoStack ? [...projects[idx].undoStack] : [];
@@ -8247,14 +8288,29 @@
   const reCutFilter = $('re-cut-filter');
   const reSelectAll = $('re-select-all');
   const reAddSelected = $('re-add-selected');
+  const reDigestSelected = $('re-digest-selected');
   const reSummary = $('re-summary');
   const reEmpty = $('re-empty');
 
   let _reCache = []; // cached scan results: { enzyme, sites[] }
+  let _reSelected = new Set(); // enzyme names checked across search/filter changes
 
   function openReModal() {
-    if (inputMode !== 'sequence' || getSequence().length === 0) return;
+    if (getSequence().length === 0) {
+      showToast('Enter or import a DNA sequence first (Plasmid \u2192 Sequence)', 'info');
+      const seqTabBtn = document.querySelector('#input-tabs button[data-mode="sequence"]');
+      if (seqTabBtn) seqTabBtn.click();
+      const body = $('plasmid-body');
+      if (body && body.classList.contains('collapsed')) {
+        body.classList.remove('collapsed');
+        const h3 = document.querySelector('[data-target="plasmid-body"]');
+        if (h3) h3.classList.remove('collapsed');
+      }
+      $seqInput.focus();
+      return;
+    }
     _reScan();
+    _reSelected.clear();
     reSearch.value = '';
     reCutFilter.value = 'all';
     reSelectAll.checked = false;
@@ -8282,9 +8338,10 @@
 
   function _reScan() {
     const seq = getSequence();
+    const isCirc = viewMode !== 'linear';
     _reCache = RE_ENZYMES.map(enz => ({
       enzyme: enz,
-      sites: findCutSites(enz, seq)
+      sites: findCutSites(enz, seq, isCirc)
     }));
   }
 
@@ -8308,7 +8365,6 @@
 
   function _reRender() {
     const filtered = _reFilteredResults();
-    const len = getLength();
     let html = '';
     filtered.forEach((r, i) => {
       const n = r.sites.length;
@@ -8317,8 +8373,9 @@
       const cutClass = n === 0 ? 're-cuts-zero' : n === 1 ? 're-cuts-one' : '';
       const oh = getOverhangInfo(r.enzyme);
       const ohClass = oh.type === 'blunt' ? 're-oh-blunt' : oh.type === "5\u2032" ? 're-oh-5' : 're-oh-3';
+      const isChecked = _reSelected.has(r.enzyme.name);
       html += `<tr data-re-idx="${i}">
-        <td class="re-td-check"><input type="checkbox" class="re-row-check" ${n === 0 ? 'disabled' : ''} aria-label="Select ${escHtml(r.enzyme.name)}"></td>
+        <td class="re-td-check"><input type="checkbox" class="re-row-check" data-enz="${escHtml(r.enzyme.name)}" ${n === 0 ? 'disabled' : ''} ${isChecked ? 'checked' : ''} aria-label="Select ${escHtml(r.enzyme.name)}"></td>
         <td class="re-td-name">${escHtml(r.enzyme.name)}</td>
         <td class="re-td-seq"><code>${escHtml(r.enzyme.seq)}</code></td>
         <td class="re-td-oh ${ohClass}">${oh.label}</td>
@@ -8330,7 +8387,7 @@
     reResults.innerHTML = html;
     reEmpty.style.display = filtered.length === 0 ? '' : 'none';
     const withCuts = filtered.filter(r => r.sites.length > 0).length;
-    reSummary.textContent = `${filtered.length} enzyme${filtered.length !== 1 ? 's' : ''} shown \u00b7 ${withCuts} with cuts`;
+    reSummary.textContent = `${filtered.length} enzyme${filtered.length !== 1 ? 's' : ''} shown \u00b7 ${withCuts} with cuts${_reSelected.size > 0 ? ` \u00b7 ${_reSelected.size} selected` : ''}`;
     _reUpdateSelectAll();
     _reUpdateAddSelected();
 
@@ -8351,6 +8408,9 @@
     // Row checkboxes
     reResults.querySelectorAll('.re-row-check').forEach(cb => {
       cb.addEventListener('change', () => {
+        const name = cb.dataset.enz;
+        if (cb.checked) _reSelected.add(name);
+        else _reSelected.delete(name);
         _reUpdateSelectAll();
         _reUpdateAddSelected();
       });
@@ -8365,13 +8425,17 @@
   }
 
   function _reUpdateAddSelected() {
-    const checked = reResults.querySelectorAll('.re-row-check:checked');
-    reAddSelected.disabled = checked.length === 0;
-    reAddSelected.textContent = checked.length > 0 ? `Add selected (${checked.length})` : 'Add selected';
+    const count = _reSelected.size;
+    reAddSelected.disabled = count === 0;
+    reAddSelected.textContent = count > 0 ? `Add selected (${count})` : 'Add selected';
+    if (reDigestSelected) {
+      reDigestSelected.disabled = count === 0;
+      reDigestSelected.textContent = count > 0 ? `Digest (${count})` : 'Digest';
+    }
   }
 
-  function _reAddEnzyme(r) {
-    pushUndo();
+  function _reAddEnzyme(r, skipUndo) {
+    if (!skipUndo) pushUndo();
     const color = '#dc2626';
     r.sites.forEach(pos => {
       // Skip if a marker with same name at same position already exists
@@ -8390,31 +8454,41 @@
   // Select all checkbox
   reSelectAll.addEventListener('change', () => {
     const boxes = reResults.querySelectorAll('.re-row-check:not(:disabled)');
-    boxes.forEach(cb => { cb.checked = reSelectAll.checked; });
+    boxes.forEach(cb => {
+      cb.checked = reSelectAll.checked;
+      const name = cb.dataset.enz;
+      if (reSelectAll.checked) _reSelected.add(name);
+      else _reSelected.delete(name);
+    });
     _reUpdateAddSelected();
   });
 
   // Add selected button
   reAddSelected.addEventListener('click', () => {
-    const filtered = _reFilteredResults();
-    const rows = reResults.querySelectorAll('tr[data-re-idx]');
+    if (_reSelected.size === 0) return;
     let added = 0;
-    rows.forEach(row => {
-      const cb = row.querySelector('.re-row-check');
-      if (!cb || !cb.checked) return;
-      const idx = parseInt(row.dataset.reIdx);
-      const r = filtered[idx];
+    pushUndo();
+    _reSelected.forEach(name => {
+      const r = _reCache.find(item => item.enzyme.name === name);
       if (!r || r.sites.length === 0) return;
-      _reAddEnzyme(r);
+      _reAddEnzyme(r, true);
       added++;
-      cb.checked = false;
     });
-    _reUpdateSelectAll();
-    _reUpdateAddSelected();
+    _reSelected.clear();
+    _reRender();
     if (added > 0) {
       showToast(`Added ${added} enzyme${added > 1 ? 's' : ''} as markers`, 'success');
     }
   });
+
+  // Digest selected button - opens Restriction Digest & Virtual Gel modal with selected enzymes
+  if (reDigestSelected) {
+    reDigestSelected.addEventListener('click', () => {
+      if (_reSelected.size === 0) return;
+      const chosen = [..._reSelected];
+      openDigestModal(chosen);
+    });
+  }
 
   // Highlight cut positions on map when hovering enzyme rows
   let _reHighlightGroup = null;
@@ -8497,10 +8571,2043 @@
   $('open-re-finder').addEventListener('click', openReModal);
   $('re-panel-back').addEventListener('click', closeReModal);
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && $panel.classList.contains('re-expanded')) {
+    if (e.key === 'Escape' && $panel.classList.contains('re-expanded') && !$('digest-modal')?.classList.contains('open')) {
       e.preventDefault(); closeReModal();
     }
   });
+
+  // --- Restriction Digestion Map & Virtual Agarose Gel ---
+  const digestModal = $('digest-modal');
+  const digestSubtitle = $('digest-subtitle');
+  const digestNoSeq = $('digest-no-seq');
+  const digestContent = $('digest-content');
+  const digestEnzSearch = $('digest-enz-search');
+  const digestEnzFilter = $('digest-enz-filter');
+  const digestEnzDropdown = $('digest-enz-dropdown');
+  const digestChips = $('digest-chips');
+  const digestFromMarkersBtn = $('digest-from-markers');
+  const digestClearBtn = $('digest-clear-enz');
+  const digestAddMarkersBtn = $('digest-add-markers');
+  const digestMapSvg = $('digest-map-svg');
+  const digestGelSvg = $('digest-gel-svg');
+  const digestGelStage = $('digest-gel-stage');
+  const digestDetailBar = $('digest-detail-bar');
+  const digestStats = $('digest-stats');
+  const digestFragTbody = $('digest-frag-tbody');
+  const digestShowFeatures = $('digest-show-features');
+  const digestShowFragLabels = $('digest-show-frag-labels');
+  const digestAgaroseSel = $('digest-agarose');
+  const digestLadderSel = $('digest-ladder');
+  const digestGelStyleSel = $('digest-gel-style');
+  const digestShowUncut = $('digest-show-uncut');
+  const digestShowBandLabels = $('digest-show-band-labels');
+  const digestExportBtn = $('digest-export-btn');
+  const digestExportMenu = $('digest-export-menu');
+  const digestMethDam = $('digest-meth-dam');
+  const digestMethDcm = $('digest-meth-dcm');
+  const digestMethCpg = $('digest-meth-cpg');
+  const digestMethNote = $('digest-meth-note');
+  const digestCustomLaddersGroup = $('digest-custom-ladders-group');
+  const digestLadderEditBtn = $('digest-ladder-edit-btn');
+  const digestLadderEditor = $('digest-ladder-editor');
+  const digestLeTitle = $('digest-le-title');
+  const digestLeName = $('digest-le-name');
+  const digestLeBands = $('digest-le-bands');
+  const digestLeBright = $('digest-le-bright');
+  const digestLeErr = $('digest-le-err');
+  const digestLeDelete = $('digest-le-delete');
+  const digestLeSave = $('digest-le-save');
+  const digestLeCancel = $('digest-le-cancel');
+
+  const DIGEST_ENZ_COLORS = [
+    '#ef4444', '#2563eb', '#16a34a', '#d97706', '#9333ea',
+    '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5'
+  ];
+  const DIGEST_FRAG_COLORS = [
+    '#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899',
+    '#8b5cf6', '#14b8a6', '#f97316', '#3b82f6', '#84cc16'
+  ];
+
+  // Methylation sensitivity for built-in enzymes (complete block only; no partial digestion)
+  // dam: blocked by overlapping G^mATC; dcm: blocked by overlapping C^mCWGG;
+  // cpg: blocked by overlapping ^mCG; requiresDam: cuts ONLY when GATC is Dam-methylated (DpnI)
+  const RE_METHYLATION = {
+    XbaI:    { dam: true },
+    SalI:    { cpg: true },
+    SacII:   { cpg: true },
+    NotI:    { cpg: true },
+    XhoI:    { cpg: true },
+    ClaI:    { dam: true, cpg: true },
+    MluI:    { cpg: true },
+    ApaI:    { dcm: true },
+    SmaI:    { cpg: true },
+    StuI:    { dcm: true },
+    BspEI:   { dam: true, cpg: true },
+    AscI:    { cpg: true },
+    FseI:    { dcm: true, cpg: true },
+    SfiI:    { dcm: true },
+    AgeI:    { cpg: true },
+    SgrAI:   { cpg: true },
+    BssHII:  { cpg: true },
+    Acc65I:  { dcm: true },
+    AatII:   { cpg: true },
+    BclI:    { dam: true },
+    SnaBI:   { cpg: true },
+    BstBI:   { cpg: true },
+    PflMI:   { dcm: true },
+    BsaI:    { dcm: true, cpg: true },
+    Esp3I:   { cpg: true },
+    BsmBI:   { cpg: true },
+    BtgZI:   { cpg: true },
+    BceAI:   { cpg: true },
+    BsmFI:   { dcm: true },
+    BglI:    { dcm: true, cpg: true },
+    BstXI:   { dcm: true },
+    MscI:    { dcm: true },
+    NruI:    { dam: true, cpg: true },
+    MboI:    { dam: true },
+    Sau3AI:  { cpg: true },
+    DpnI:    { requiresDam: true },
+    TaqI:    { dam: true },
+    HpaII:   { cpg: true },
+    PvuI:    { cpg: true },
+    BsiWI:   { cpg: true },
+    AsiSI:   { cpg: true },
+    EagI:    { dcm: true, cpg: true },
+    SexAI:   { dcm: true },
+    SfoI:    { cpg: true },
+    BsaBI:   { dam: true },
+  };
+
+  const GEL_LADDERS = {
+    '1kb-plus': {
+      name: '1 kb Plus (NEB)',
+      bands: [10000, 8000, 6000, 5000, 4000, 3000, 2000, 1500, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100],
+      bright: [3000, 1000, 500]
+    },
+    '100bp': {
+      name: '100 bp (NEB)',
+      bands: [1517, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100],
+      bright: [1000, 500]
+    },
+    'generuler-1kb-plus': {
+      name: 'GeneRuler 1 kb Plus',
+      bands: [20000, 10000, 7000, 5000, 4000, 3000, 2000, 1500, 1000, 700, 500, 400, 300, 200, 75],
+      bright: [5000, 1500, 500]
+    },
+    'generuler-100bp-plus': {
+      name: 'GeneRuler 100 bp Plus',
+      bands: [3000, 2000, 1500, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100],
+      bright: [3000, 1000, 500]
+    },
+    '1kb': {
+      name: '1 kb (NEB)',
+      bands: [10000, 8000, 6000, 5000, 4000, 3000, 2000, 1500, 1000, 500],
+      bright: [3000]
+    },
+    'generuler-1kb': {
+      name: 'GeneRuler 1 kb',
+      bands: [10000, 8000, 6000, 5000, 4000, 3500, 3000, 2500, 2000, 1500, 1000, 750, 500, 250],
+      bright: [6000, 3000, 1000]
+    },
+    'lambda-hindiii': {
+      name: '\u03bb/HindIII',
+      bands: [23130, 9416, 6557, 4361, 2322, 2027, 564, 125],
+      bright: [9416, 4361]
+    }
+  };
+
+  const CUSTOM_LADDERS_KEY = 'plasmidStudio_customLadders';
+  let _customLadders = []; // [{ id, name, bands: number[], bright: number[] }]
+  let _editingLadderId = null;
+
+  function _loadCustomLadders() {
+    try {
+      const raw = localStorage.getItem(CUSTOM_LADDERS_KEY);
+      if (!raw) { _customLadders = []; return; }
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        _customLadders = parsed.filter(l =>
+          l && typeof l.id === 'string' && typeof l.name === 'string' &&
+          Array.isArray(l.bands) && l.bands.length >= 2
+        ).map(l => ({
+          id: l.id,
+          name: l.name.slice(0, 40),
+          bands: [...new Set(l.bands.map(Number).filter(n => n >= 20 && n <= 100000))].sort((a, b) => b - a),
+          bright: Array.isArray(l.bright) ? l.bright.map(Number).filter(n => n >= 20 && n <= 100000) : []
+        }));
+      }
+    } catch (e) { _customLadders = []; }
+  }
+
+  function _saveCustomLadders() {
+    try { localStorage.setItem(CUSTOM_LADDERS_KEY, JSON.stringify(_customLadders)); } catch (e) {}
+  }
+
+  function _getActiveLadder(id) {
+    if (GEL_LADDERS[id]) return GEL_LADDERS[id];
+    const custom = _customLadders.find(l => l.id === id);
+    if (custom) return custom;
+    return GEL_LADDERS['1kb-plus'];
+  }
+
+  function _isCustomLadder(id) {
+    return _customLadders.some(l => l.id === id);
+  }
+
+  function _parseBandInput(str) {
+    if (!str || !str.trim()) return [];
+    const tokens = str.trim().split(/[\s,;]+/).filter(Boolean);
+    const out = [];
+    for (const tok of tokens) {
+      const m = tok.toLowerCase().replace(/bp$/, '').match(/^(\d+(?:\.\d+)?)(k|kb)?$/);
+      if (!m) return null;
+      const val = Math.round(parseFloat(m[1]) * (m[2] ? 1000 : 1));
+      if (!isFinite(val) || val < 20 || val > 100000) return null;
+      out.push(val);
+    }
+    return [...new Set(out)].sort((a, b) => b - a);
+  }
+
+  function _refreshCustomLadderSelect() {
+    if (!digestCustomLaddersGroup) return;
+    digestCustomLaddersGroup.innerHTML = '';
+    if (_customLadders.length > 0) {
+      digestCustomLaddersGroup.style.display = '';
+      _customLadders.forEach(l => {
+        const opt = document.createElement('option');
+        opt.value = l.id;
+        opt.textContent = l.name;
+        digestCustomLaddersGroup.appendChild(opt);
+      });
+    } else {
+      digestCustomLaddersGroup.style.display = 'none';
+    }
+    // Keep selection valid
+    if (!GEL_LADDERS[_digestState.ladder] && !_isCustomLadder(_digestState.ladder)) {
+      _digestState.ladder = '1kb-plus';
+    }
+    digestLadderSel.value = _digestState.ladder;
+    const isCust = _isCustomLadder(_digestState.ladder);
+    if (digestLadderEditBtn) {
+      digestLadderEditBtn.textContent = isCust ? '\u270e' : '+';
+      digestLadderEditBtn.title = isCust ? 'Edit selected custom ladder or create new' : 'Create custom DNA ladder';
+    }
+  }
+
+  function _openCustomLadderEditor(editId) {
+    _editingLadderId = editId || null;
+    digestLeErr.style.display = 'none';
+    if (_editingLadderId) {
+      const existing = _customLadders.find(l => l.id === _editingLadderId);
+      if (existing) {
+        digestLeTitle.textContent = 'Edit Custom Ladder';
+        digestLeName.value = existing.name;
+        digestLeBands.value = existing.bands.join(', ');
+        digestLeBright.value = existing.bright.join(', ');
+        digestLeDelete.style.display = '';
+      } else {
+        _editingLadderId = null;
+      }
+    }
+    if (!_editingLadderId) {
+      digestLeTitle.textContent = 'New Custom DNA Ladder';
+      digestLeName.value = '';
+      digestLeBands.value = '';
+      digestLeBright.value = '';
+      digestLeDelete.style.display = 'none';
+    }
+    digestLadderEditor.style.display = 'flex';
+    digestLadderEditBtn.classList.add('active');
+    digestLeName.focus();
+  }
+
+  function _closeCustomLadderEditor() {
+    _editingLadderId = null;
+    digestLadderEditor.style.display = 'none';
+    digestLadderEditBtn.classList.remove('active');
+    digestLeErr.style.display = 'none';
+  }
+
+  let _digestState = {
+    enzymes: [],          // selected enzyme names (ordered)
+    circular: true,       // true = circular, false = linear
+    methylation: { dam: false, dcm: false, cpg: false },
+    agarose: 1.0,
+    ladder: '1kb-plus',
+    gelStyle: 'uv',       // 'uv' | 'pub'
+    laneMode: 'combined', // 'combined' | 'compare'
+    showUncut: false,
+    showBandLabels: true,
+    showFeatures: true,
+    showFragLabels: true,
+    sortBy: 'size',       // 'size' | 'pos'
+    selectedFragId: null, // pinned fragment id
+    hoveredFragId: null,  // hovered fragment id
+    lastDigest: null,     // cached computation result
+    scanCache: [],        // all RE_ENZYMES scanned for active seq + topology + methylation
+  };
+
+  _loadCustomLadders();
+  _refreshCustomLadderSelect();
+
+  // Build per-base methylation bitmask (bit 1 = Dam G^mATC, bit 2 = Dcm C^mCWGG, bit 4 = CpG ^mCG)
+  function _computeMethylationMask(sequence, circular) {
+    const seq = (sequence || '').toUpperCase();
+    const seqLen = seq.length;
+    const mask = new Uint8Array(seqLen);
+    if (seqLen === 0) return mask;
+    const wrapLen = circular && seqLen >= 5 ? 4 : 0;
+    const searchSeq = wrapLen > 0 ? seq + seq.substring(0, wrapLen) : seq;
+    const mark = (idx, bit) => {
+      if (circular) mask[((idx % seqLen) + seqLen) % seqLen] |= bit;
+      else if (idx >= 0 && idx < seqLen) mask[idx] |= bit;
+    };
+    let m;
+    // Dam: GATC -> methylated A/T at offsets +1, +2
+    const reDam = /GATC/g;
+    while ((m = reDam.exec(searchSeq)) !== null) {
+      if (m.index < seqLen) { mark(m.index + 1, 1); mark(m.index + 2, 1); }
+      reDam.lastIndex = m.index + 1;
+    }
+    // Dcm: CCWGG -> methylated C/G at offsets +1, +3
+    const reDcm = /CC[AT]GG/g;
+    while ((m = reDcm.exec(searchSeq)) !== null) {
+      if (m.index < seqLen) { mark(m.index + 1, 2); mark(m.index + 3, 2); }
+      reDcm.lastIndex = m.index + 1;
+    }
+    // CpG: CG -> methylated C/G at offsets +0, +1
+    const reCpg = /CG/g;
+    while ((m = reCpg.exec(searchSeq)) !== null) {
+      if (m.index < seqLen) { mark(m.index, 4); mark(m.index + 1, 4); }
+      reCpg.lastIndex = m.index + 1;
+    }
+    return mask;
+  }
+
+  // Find cut sites for an enzyme while accounting for Dam/Dcm/CpG methylation (complete block only)
+  function findCutSitesWithMethylation(enzyme, sequence, circular, methOpts, methMask) {
+    const seq = (sequence || '').toUpperCase();
+    const seqLen = seq.length;
+    const siteLen = enzyme.seq.length;
+    if (seqLen === 0) return { sites: [], blocked: [] };
+
+    const meth = methOpts || { dam: false, dcm: false, cpg: false };
+    const sens = RE_METHYLATION[enzyme.name] || null;
+    const isCirc = circular !== undefined ? circular : true;
+    const maxReach = Math.max(siteLen, Math.abs(enzyme.cut), Math.abs(enzyme.cut3 || 0));
+    const wrapLen = isCirc && seqLen >= siteLen ? Math.min(maxReach, seqLen - 1) : 0;
+    const searchSeq = wrapLen > 0 ? seq + seq.substring(0, wrapLen) : seq;
+    const mask = methMask || ((meth.dam || meth.dcm || meth.cpg) ? _computeMethylationMask(seq, isCirc) : null);
+
+    const wrapPos = raw => {
+      if (isCirc) return ((raw % seqLen) + seqLen) % seqLen + 1;
+      if (raw <= 0 || raw >= seqLen) return null;
+      return raw + 1;
+    };
+
+    const getBlockReasons = matchIdx => {
+      if (!sens) return [];
+      if (sens.requiresDam) {
+        return meth.dam ? [] : ['requires Dam'];
+      }
+      if (!mask || (!meth.dam && !meth.dcm && !meth.cpg)) return [];
+      let bits = 0;
+      for (let i = 0; i < siteLen; i++) {
+        const bi = isCirc ? (matchIdx + i) % seqLen : (matchIdx + i);
+        if (bi >= 0 && bi < seqLen) bits |= mask[bi];
+      }
+      const reasons = [];
+      if (meth.dam && sens.dam && (bits & 1)) reasons.push('Dam');
+      if (meth.dcm && sens.dcm && (bits & 2)) reasons.push('Dcm');
+      if (meth.cpg && sens.cpg && (bits & 4)) reasons.push('CpG');
+      return reasons;
+    };
+
+    const activeSet = new Set();
+    const blockedMap = new Map(); // pos -> Set(reason)
+
+    const scanRegex = (regex, offset) => {
+      let m;
+      while ((m = regex.exec(searchSeq)) !== null) {
+        if (m.index < seqLen) {
+          const p = wrapPos(m.index + offset);
+          if (p !== null) {
+            const reasons = getBlockReasons(m.index);
+            if (reasons.length === 0) {
+              activeSet.add(p);
+            } else {
+              if (!blockedMap.has(p)) blockedMap.set(p, new Set());
+              reasons.forEach(r => blockedMap.get(p).add(r));
+            }
+          }
+        }
+        regex.lastIndex = m.index + 1;
+      }
+    };
+
+    scanRegex(reToRegex(enzyme.seq), enzyme.cut);
+    const rc = revComp(enzyme.seq);
+    if (rc !== enzyme.seq.toUpperCase()) {
+      const c3 = enzyme.cut3 != null ? enzyme.cut3 : siteLen - enzyme.cut;
+      scanRegex(reToRegex(rc), siteLen - c3);
+    }
+
+    // If a position is cut by an unblocked match, do not report it as blocked
+    activeSet.forEach(p => blockedMap.delete(p));
+    const sites = [...activeSet].sort((a, b) => a - b);
+    const blocked = [...blockedMap.entries()]
+      .map(([pos, set]) => ({ pos, reasons: [...set] }))
+      .sort((a, b) => a.pos - b.pos);
+    return { sites, blocked };
+  }
+
+  function _digestEnzColor(name) {
+    const idx = _digestState.enzymes.indexOf(name);
+    return DIGEST_ENZ_COLORS[(idx >= 0 ? idx : 0) % DIGEST_ENZ_COLORS.length];
+  }
+
+  function _digestFormatBp(bp) {
+    if (bp >= 10000) return (bp / 1000).toFixed(1).replace(/\.0$/, '') + ' kb';
+    if (bp >= 1000) return (bp / 1000).toFixed(2).replace(/\.?0+$/, '') + ' kb';
+    return bp + ' bp';
+  }
+
+  function _digestLadderLabel(bp) {
+    if (bp >= 1000) {
+      const kb = bp / 1000;
+      return (Number.isInteger(kb) ? kb : kb.toFixed(1)) + 'k';
+    }
+    return String(bp);
+  }
+
+  function _digestScanEnzymes() {
+    const seq = getSequence();
+    if (!seq) { _digestState.scanCache = []; return; }
+    const meth = _digestState.methylation;
+    const mask = (meth.dam || meth.dcm || meth.cpg) ? _computeMethylationMask(seq, _digestState.circular) : null;
+    _digestState.scanCache = RE_ENZYMES.map(enz => {
+      const res = findCutSitesWithMethylation(enz, seq, _digestState.circular, meth, mask);
+      return {
+        enzyme: enz,
+        sites: res.sites,
+        blocked: res.blocked
+      };
+    });
+  }
+
+  function _digestMapMarkerEnzymes() {
+    const known = new Set(RE_ENZYMES.map(e => e.name));
+    const found = [];
+    markers.forEach(m => {
+      if (known.has(m.name) && !found.includes(m.name)) found.push(m.name);
+    });
+    return found;
+  }
+
+  // Check if a feature overlaps a fragment interval [fragStart, fragEnd] (1-based inclusive)
+  function _featureOverlapsFragment(f, fStart, fEnd, wraps, total) {
+    if (f.visible === false) return false;
+    // Decompose both feature and fragment into non-wrapping [a, b] segments
+    const featSegs = f.start <= f.end
+      ? [[f.start, f.end]]
+      : [[f.start, total], [1, f.end]];
+    const fragSegs = !wraps
+      ? [[fStart, fEnd]]
+      : (fStart <= fEnd ? [[1, total]] : [[fStart, total], [1, fEnd]]);
+    for (const [a1, b1] of featSegs) {
+      for (const [a2, b2] of fragSegs) {
+        if (Math.max(a1, a2) <= Math.min(b1, b2)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Remap parent plasmid features onto a digested fragment's 1-based coordinate system (1..frag.length)
+  function _remapFeaturesForFragment(frag, parentLen) {
+    if (!frag || frag.length <= 0) return [];
+    const pieces = !frag.wraps
+      ? [{ pStart: frag.start, pEnd: frag.end, fOffset: 0 }]
+      : (frag.start === 1
+        ? [{ pStart: 1, pEnd: parentLen, fOffset: 0 }]
+        : [
+            { pStart: frag.start, pEnd: parentLen, fOffset: 0 },
+            { pStart: 1, pEnd: frag.end, fOffset: parentLen - frag.start + 1 }
+          ]);
+
+    const mapped = [];
+    features.forEach(f => {
+      if (f.visible === false) return;
+      const featSegs = f.start <= f.end
+        ? [[f.start, f.end]]
+        : [[f.start, parentLen], [1, f.end]];
+      const origLen = featSegs.reduce((s, [a, b]) => s + (b - a + 1), 0);
+
+      const hits = [];
+      pieces.forEach(pc => {
+        featSegs.forEach(([fa, fb]) => {
+          const lo = Math.max(pc.pStart, fa);
+          const hi = Math.min(pc.pEnd, fb);
+          if (lo <= hi) {
+            hits.push([
+              pc.fOffset + (lo - pc.pStart) + 1,
+              pc.fOffset + (hi - pc.pStart) + 1
+            ]);
+          }
+        });
+      });
+      if (hits.length === 0) return;
+
+      // Sort and merge contiguous intervals (e.g. parent feature crossing origin inside a wrapping fragment)
+      hits.sort((a, b) => a[0] - b[0]);
+      const merged = [hits[0]];
+      for (let i = 1; i < hits.length; i++) {
+        const last = merged[merged.length - 1];
+        if (hits[i][0] <= last[1] + 1) {
+          last[1] = Math.max(last[1], hits[i][1]);
+        } else {
+          merged.push(hits[i]);
+        }
+      }
+
+      merged.forEach(([ns, ne]) => {
+        const mappedLen = ne - ns + 1;
+        const clone = JSON.parse(JSON.stringify(f));
+        clone.start = Math.max(1, Math.min(frag.length, ns));
+        clone.end = Math.max(1, Math.min(frag.length, ne));
+        if (mappedLen < origLen && !clone.name.endsWith(' (partial)')) {
+          clone.name = (clone.name + ' (partial)').slice(0, 60);
+        }
+        mapped.push(clone);
+      });
+    });
+    return mapped;
+  }
+
+  // Open a digested fragment in a new PlasmidStudio tab (user can inspect, edit, or save from that tab)
+  function openFragmentInNewTab(frag, digest) {
+    if (!frag || !frag.seq) return;
+    if (projects.length >= MAX_TABS) {
+      showConfirm(`Maximum of ${MAX_TABS} plasmids can be open at once. Close a tab first.`, null);
+      return;
+    }
+    const parentName = ($plasmidName.value || 'Plasmid').trim();
+    const fragTitle = `${parentName} #${frag.id} (${frag.length.toLocaleString()} bp)`.slice(0, 80);
+    const stateObj = getBlankState(fragTitle, String(frag.length));
+    stateObj.inputMode = 'sequence';
+    stateObj.seqInput = frag.seq;
+    stateObj.seqLength = String(frag.length);
+    stateObj.viewMode = (frag.uncut && digest.circular) ? 'circular' : 'linear';
+    stateObj.features = _remapFeaturesForFragment(frag, digest.seqLen);
+
+    const endMarkers = [];
+    if (frag.leftCut && frag.leftCut.enzymes.length > 0) {
+      const e0 = frag.leftCut.enzymes[0];
+      const lbl = frag.leftCut.enzymes.map(e => e.name).join('/') + ' (5\u2032)';
+      endMarkers.push({
+        name: lbl, position: 1, color: _digestEnzColor(e0.name), ...MARKER_DEFAULTS,
+        outerLabel: true, outerText: lbl, innerLabel: true, innerText: '1',
+        enzyme: { seq: e0.seq, cut: e0.cut, cut3: e0.cut3 != null ? e0.cut3 : e0.seq.length - e0.cut }
+      });
+    }
+    if (frag.rightCut && frag.rightCut.enzymes.length > 0 && frag.length > 1) {
+      const e0 = frag.rightCut.enzymes[0];
+      const lbl = frag.rightCut.enzymes.map(e => e.name).join('/') + ' (3\u2032)';
+      endMarkers.push({
+        name: lbl, position: frag.length, color: _digestEnzColor(e0.name), ...MARKER_DEFAULTS,
+        outerLabel: true, outerText: lbl, innerLabel: true, innerText: String(frag.length),
+        enzyme: { seq: e0.seq, cut: e0.cut, cut3: e0.cut3 != null ? e0.cut3 : e0.seq.length - e0.cut }
+      });
+    }
+    stateObj.markers = endMarkers;
+
+    const proj = addProject(JSON.stringify(stateObj), true);
+    if (proj) {
+      showToast(`Opened Fragment #${frag.id} (${frag.length.toLocaleString()} bp) in new tab`, 'success');
+    }
+  }
+
+  function _computeGcPct(seq) {
+    if (!seq) return 0;
+    let gc = 0;
+    for (let i = 0; i < seq.length; i++) {
+      const c = seq[i];
+      if (c === 'G' || c === 'C' || c === 'g' || c === 'c') gc++;
+    }
+    return (gc / seq.length) * 100;
+  }
+
+  // Core restriction digestion simulator (respects Dam/Dcm/CpG complete blocking)
+  function computeRestrictionDigest(sequence, enzymeNames, circular, methOpts) {
+    const seq = (sequence || '').toUpperCase();
+    const seqLen = seq.length;
+    const meth = methOpts || _digestState.methylation || { dam: false, dcm: false, cpg: false };
+    if (seqLen === 0) {
+      return { seqLen: 0, circular, cuts: [], blockedCuts: [], fragments: [], perEnzyme: [] };
+    }
+
+    const mask = (meth.dam || meth.dcm || meth.cpg) ? _computeMethylationMask(seq, circular) : null;
+    const cutMap = new Map(); // pos -> { pos, enzymes: [] }
+    const blockedMap = new Map(); // pos -> { pos, enzymes: [], reasons: Set }
+    const perEnzyme = [];
+
+    enzymeNames.forEach(name => {
+      const enz = RE_ENZYMES.find(e => e.name === name);
+      if (!enz) return;
+      const res = findCutSitesWithMethylation(enz, seq, circular, meth, mask);
+      perEnzyme.push({ enzyme: enz, sites: res.sites, blocked: res.blocked });
+      res.sites.forEach(pos => {
+        if (!cutMap.has(pos)) cutMap.set(pos, { pos, enzymes: [] });
+        const entry = cutMap.get(pos);
+        if (!entry.enzymes.some(e => e.name === enz.name)) entry.enzymes.push(enz);
+      });
+      res.blocked.forEach(b => {
+        if (!blockedMap.has(b.pos)) blockedMap.set(b.pos, { pos: b.pos, enzymes: [], reasons: new Set() });
+        const entry = blockedMap.get(b.pos);
+        if (!entry.enzymes.some(e => e.name === enz.name)) entry.enzymes.push(enz);
+        b.reasons.forEach(r => entry.reasons.add(r));
+      });
+    });
+
+    // If another selected enzyme cuts at the same position, that position is cleaved
+    cutMap.forEach((_, pos) => blockedMap.delete(pos));
+
+    const cuts = [...cutMap.values()].sort((a, b) => a.pos - b.pos);
+    const blockedCuts = [...blockedMap.values()]
+      .map(b => ({ pos: b.pos, enzymes: b.enzymes, reasons: [...b.reasons] }))
+      .sort((a, b) => a.pos - b.pos);
+    const rawFrags = [];
+
+    if (cuts.length === 0) {
+      rawFrags.push({
+        start: 1, end: seqLen, length: seqLen, wraps: false, uncut: true,
+        leftCut: null, rightCut: null, seq
+      });
+    } else if (circular) {
+      const n = cuts.length;
+      for (let i = 0; i < n; i++) {
+        const cStart = cuts[i];
+        const cEnd = cuts[(i + 1) % n];
+        const start = cStart.pos;
+        const end = cEnd.pos === 1 ? seqLen : cEnd.pos - 1;
+        let length, fragSeq, wraps;
+        if (n === 1) {
+          length = seqLen;
+          wraps = true;
+          fragSeq = seq.slice(start - 1) + seq.slice(0, start - 1);
+        } else if (i < n - 1) {
+          length = cEnd.pos - cStart.pos;
+          wraps = false;
+          fragSeq = seq.slice(cStart.pos - 1, cEnd.pos - 1);
+        } else {
+          length = (seqLen - cStart.pos) + cEnd.pos;
+          wraps = true;
+          fragSeq = seq.slice(cStart.pos - 1) + seq.slice(0, cEnd.pos - 1);
+        }
+        rawFrags.push({
+          start, end, length, wraps, uncut: false,
+          leftCut: cStart, rightCut: cEnd, seq: fragSeq
+        });
+      }
+    } else {
+      // Linear DNA: N internal cuts -> N + 1 fragments
+      let prevStart = 1;
+      let prevCut = null;
+      cuts.forEach(c => {
+        const end = c.pos - 1;
+        const length = end - prevStart + 1;
+        if (length > 0) {
+          rawFrags.push({
+            start: prevStart, end, length, wraps: false, uncut: false,
+            leftCut: prevCut, rightCut: c, seq: seq.slice(prevStart - 1, end)
+          });
+        }
+        prevStart = c.pos;
+        prevCut = c;
+      });
+      if (prevStart <= seqLen) {
+        rawFrags.push({
+          start: prevStart, end: seqLen, length: seqLen - prevStart + 1, wraps: false, uncut: false,
+          leftCut: prevCut, rightCut: null, seq: seq.slice(prevStart - 1)
+        });
+      }
+    }
+
+    // Assign size-descending rank id (1 = largest, matching gel top-to-bottom)
+    const ranked = rawFrags.map((f, posIdx) => ({
+      ...f,
+      posOrder: posIdx + 1,
+      pct: (f.length / seqLen) * 100,
+      gc: _computeGcPct(f.seq),
+      features: features.filter(feat => _featureOverlapsFragment(feat, f.start, f.end, f.wraps, seqLen)).map(feat => feat.name)
+    }));
+
+    const bySize = [...ranked].sort((a, b) => b.length - a.length || a.start - b.start);
+    bySize.forEach((f, idx) => {
+      f.id = idx + 1;
+      f.color = f.uncut ? '#94a3b8' : DIGEST_FRAG_COLORS[idx % DIGEST_FRAG_COLORS.length];
+    });
+
+    return { seqLen, circular, cuts, blockedCuts, fragments: ranked, perEnzyme };
+  }
+
+  // Agarose gel electrophoretic migration model (returns fraction 0..1 from well to bottom)
+  function _gelMigration(bp, agarosePct) {
+    const c = Math.max(0.4, Math.min(3.5, agarosePct || 1.0));
+    const l50 = 1600 / Math.pow(c, 1.65);
+    const alpha = 0.65;
+    const clamped = Math.max(20, bp);
+    return 1 / (1 + Math.pow(clamped / l50, alpha));
+  }
+
+  // Relax vertically sorted labels to avoid collisions within [yMin, yMax]
+  function _relaxLabelY(items, minGap, yMin, yMax) {
+    if (items.length === 0) return;
+    items.sort((a, b) => a.y - b.y);
+    // Forward pass
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].y - items[i - 1].y < minGap) {
+        items[i].y = items[i - 1].y + minGap;
+      }
+    }
+    // Clamp bottom & backward pass
+    if (items[items.length - 1].y > yMax) {
+      items[items.length - 1].y = yMax;
+      for (let i = items.length - 2; i >= 0; i--) {
+        if (items[i + 1].y - items[i].y < minGap) {
+          items[i].y = items[i + 1].y - minGap;
+        }
+      }
+    }
+    // Final clamp top
+    if (items[0].y < yMin) {
+      items[0].y = yMin;
+      for (let i = 1; i < items.length; i++) {
+        if (items[i].y - items[i - 1].y < minGap) {
+          items[i].y = items[i - 1].y + minGap;
+        }
+      }
+    }
+  }
+
+  function _dPolar(cx0, cy0, deg, r) {
+    const rad = (deg - 90) * Math.PI / 180;
+    return { x: cx0 + r * Math.cos(rad), y: cy0 + r * Math.sin(rad) };
+  }
+
+  function _dAnnularPath(cx0, cy0, rIn, rOut, aStart, aEnd) {
+    let sweep = aEnd - aStart;
+    if (sweep < 0) sweep += 360;
+    const large = sweep > 180 ? 1 : 0;
+    const p1 = _dPolar(cx0, cy0, aStart, rOut);
+    const p2 = _dPolar(cx0, cy0, aEnd, rOut);
+    const p3 = _dPolar(cx0, cy0, aEnd, rIn);
+    const p4 = _dPolar(cx0, cy0, aStart, rIn);
+    return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${rOut} ${rOut} 0 ${large} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)} L ${p3.x.toFixed(2)} ${p3.y.toFixed(2)} A ${rIn} ${rIn} 0 ${large} 0 ${p4.x.toFixed(2)} ${p4.y.toFixed(2)} Z`;
+  }
+
+  // Render Digestion Map (Circular or Linear SVG)
+  function _renderDigestMap(digest) {
+    const total = digest.seqLen;
+    const name = $plasmidName.value || 'Untitled';
+    const activeId = _digestState.hoveredFragId || _digestState.selectedFragId;
+
+    if (digest.circular) {
+      const W = 560, H = 560, mcx = 280, mcy = 280;
+      const rMid = 148, fragW = 16;
+      const rIn = rMid - fragW / 2;
+      const rOut = rMid + fragW / 2;
+      digestMapSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+
+      let svg = '';
+      // Subtle backbone circle
+      svg += `<circle cx="${mcx}" cy="${mcy}" r="${rMid}" fill="none" stroke="var(--border, #e2e8f0)" stroke-width="${fragW}" opacity="0.45"/>`;
+
+      // Coordinate scale ticks inside
+      const tickStep = niceRound(total / 8);
+      for (let bp = 0; bp < total; bp += tickStep) {
+        const ang = (bp / total) * 360;
+        const pA = _dPolar(mcx, mcy, ang, rIn - 2);
+        const pB = _dPolar(mcx, mcy, ang, rIn - 7);
+        svg += `<line x1="${pA.x.toFixed(1)}" y1="${pA.y.toFixed(1)}" x2="${pB.x.toFixed(1)}" y2="${pB.y.toFixed(1)}" stroke="var(--text-muted, #94a3b8)" stroke-width="1" opacity="0.55"/>`;
+        if (bp === 0 || total - bp >= tickStep * 0.45) {
+          const pT = _dPolar(mcx, mcy, ang, rIn - 15);
+          svg += `<text x="${pT.x.toFixed(1)}" y="${pT.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="8.5" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">${bp === 0 ? '1' : formatBp(bp, 'short')}</text>`;
+        }
+      }
+
+      // Optional plasmid features on inner reference ring
+      if (_digestState.showFeatures && features.length > 0) {
+        const fIn = rIn - 32, fOut = rIn - 23;
+        features.forEach(f => {
+          if (f.visible === false) return;
+          const a1 = ((f.start - 1) / total) * 360;
+          let a2 = (f.end / total) * 360;
+          if (Math.abs(a2 - a1) < 0.8) a2 = a1 + 0.8;
+          let sweep = a2 - a1;
+          if (sweep < 0) sweep += 360;
+          if (sweep >= 359.5) {
+            svg += `<circle cx="${mcx}" cy="${mcy}" r="${(fIn + fOut) / 2}" fill="none" stroke="${f.color}" stroke-width="${fOut - fIn}" opacity="0.32"><title>${escHtml(f.name)} (${f.start}..${f.end})</title></circle>`;
+          } else {
+            const path = _dAnnularPath(mcx, mcy, fIn, fOut, a1, a2);
+            svg += `<path d="${path}" fill="${f.color}" opacity="0.35"><title>${escHtml(f.name)} (${f.start.toLocaleString()}..${f.end.toLocaleString()} bp)</title></path>`;
+          }
+        });
+      }
+
+      // Fragment arcs
+      if (digest.cuts.length === 0) {
+        const f = digest.fragments[0];
+        const isAct = activeId === f.id;
+        svg += `<circle class="digest-frag-seg${isAct ? ' active' : ''}" data-frag-id="${f.id}" cx="${mcx}" cy="${mcy}" r="${rMid}" fill="none" stroke="${f.color}" stroke-width="${isAct ? fragW + 3 : fragW}" opacity="${isAct ? 0.95 : 0.72}"/>`;
+      } else {
+        digest.fragments.forEach(f => {
+          const aStartRaw = ((f.start - 1) / total) * 360;
+          const sweepRaw = (f.length / total) * 360;
+          const gap = digest.cuts.length === 1 ? 1.8 : Math.min(1.8, sweepRaw * 0.28);
+          const aStart = aStartRaw + gap / 2;
+          const aEnd = aStartRaw + Math.max(0.8, sweepRaw - gap);
+          const isAct = activeId === f.id;
+          const dimmed = activeId && !isAct;
+          const path = _dAnnularPath(mcx, mcy, isAct ? rIn - 2 : rIn, isAct ? rOut + 2 : rOut, aStart, aEnd);
+          svg += `<path class="digest-frag-seg${isAct ? ' active' : ''}" data-frag-id="${f.id}" d="${path}" fill="${f.color}" opacity="${dimmed ? 0.32 : isAct ? 1 : 0.84}" stroke="var(--bg-card, #ffffff)" stroke-width="0.6"/>`;
+
+          // Fragment size label on sufficiently wide arcs
+          if (_digestState.showFragLabels && sweepRaw >= 15) {
+            const midAng = (aStartRaw + sweepRaw / 2) % 360;
+            const rLbl = rOut + 14;
+            const pt = _dPolar(mcx, mcy, midAng, rLbl);
+            const anchor = midAng > 15 && midAng < 165 ? 'start' : midAng > 195 && midAng < 345 ? 'end' : 'middle';
+            const lblTxt = f.length >= 1000 ? _digestFormatBp(f.length) : f.length + ' bp';
+            svg += `<text class="digest-frag-lbl" data-frag-id="${f.id}" x="${pt.x.toFixed(1)}" y="${pt.y.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="9.5" font-weight="${isAct ? 700 : 600}" fill="${isAct ? f.color : 'var(--text-secondary, #64748b)'}" font-family="Inter, sans-serif" style="pointer-events:none">${lblTxt}</text>`;
+          }
+        });
+      }
+
+      // Blocked methylation sites (subtle dashed amber ticks with X marker)
+      (digest.blockedCuts || []).forEach(b => {
+        const ang = ((b.pos - 1) / total) * 360;
+        const pIn = _dPolar(mcx, mcy, ang, rIn - 2);
+        const pOut = _dPolar(mcx, mcy, ang, rOut + 7);
+        const enzLbl = b.enzymes.map(e => e.name).join('/');
+        const reasonLbl = b.reasons.join(', ');
+        svg += `<g opacity="0.6"><title>${escHtml(enzLbl)} at ${b.pos.toLocaleString()} bp \u2014 blocked (${escHtml(reasonLbl)})</title>`;
+        svg += `<line x1="${pIn.x.toFixed(1)}" y1="${pIn.y.toFixed(1)}" x2="${pOut.x.toFixed(1)}" y2="${pOut.y.toFixed(1)}" stroke="#d97706" stroke-width="1.5" stroke-dasharray="2,2"/>`;
+        svg += `<text x="${pOut.x.toFixed(1)}" y="${pOut.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="700" fill="#d97706" font-family="Inter, sans-serif">\u00d7</text>`;
+        svg += `</g>`;
+      });
+
+      // Cut site radial ticks and collision-avoided outer labels
+      const leftLabels = [];
+      const rightLabels = [];
+      digest.cuts.forEach(c => {
+        const ang = ((c.pos - 1) / total) * 360;
+        const primaryColor = _digestEnzColor(c.enzymes[0].name);
+        const pIn = _dPolar(mcx, mcy, ang, rIn - 4);
+        const pOut = _dPolar(mcx, mcy, ang, rOut + 8);
+        svg += `<line x1="${pIn.x.toFixed(1)}" y1="${pIn.y.toFixed(1)}" x2="${pOut.x.toFixed(1)}" y2="${pOut.y.toFixed(1)}" stroke="${primaryColor}" stroke-width="2" stroke-linecap="round"/>`;
+        const pDot = _dPolar(mcx, mcy, ang, rOut + 8);
+        svg += `<circle cx="${pDot.x.toFixed(1)}" cy="${pDot.y.toFixed(1)}" r="2.5" fill="${primaryColor}"/>`;
+
+        const pIdeal = _dPolar(mcx, mcy, ang, rOut + 36);
+        const enzLabel = c.enzymes.map(e => e.name).join('/');
+        const text = `${enzLabel} (${c.pos.toLocaleString()})`;
+        const item = { ang, xAnchor: pOut.x, yAnchor: pOut.y, xMid: pIdeal.x, y: pIdeal.y, color: primaryColor, text };
+        if (ang < 180) rightLabels.push(item);
+        else leftLabels.push(item);
+      });
+
+      const maxSide = Math.max(leftLabels.length, rightLabels.length);
+      const lblFont = maxSide > 18 ? 8.5 : maxSide > 12 ? 9.5 : 10.5;
+      const minGap = maxSide > 18 ? 11.5 : maxSide > 12 ? 13 : 15;
+      _relaxLabelY(rightLabels, minGap, 24, H - 24);
+      _relaxLabelY(leftLabels, minGap, 24, H - 24);
+
+      const drawCutLabel = (item, isRight) => {
+        const xEnd = isRight ? mcx + rOut + 46 : mcx - rOut - 46;
+        const xElbow = isRight ? Math.max(item.xMid, item.xAnchor + 6) : Math.min(item.xMid, item.xAnchor - 6);
+        svg += `<polyline points="${item.xAnchor.toFixed(1)},${item.yAnchor.toFixed(1)} ${xElbow.toFixed(1)},${item.y.toFixed(1)} ${xEnd.toFixed(1)},${item.y.toFixed(1)}" fill="none" stroke="${item.color}" stroke-width="1" opacity="0.65"/>`;
+        const tx = isRight ? xEnd + 4 : xEnd - 4;
+        svg += `<text x="${tx.toFixed(1)}" y="${item.y.toFixed(1)}" text-anchor="${isRight ? 'start' : 'end'}" dominant-baseline="central" font-size="${lblFont}" font-weight="600" fill="${item.color}" font-family="Inter, sans-serif">${escHtml(item.text)}</text>`;
+      };
+      rightLabels.forEach(item => drawCutLabel(item, true));
+      leftLabels.forEach(item => drawCutLabel(item, false));
+
+      // Center title & summary
+      const cutSummary = _digestState.enzymes.length === 0
+        ? 'No enzymes selected'
+        : digest.cuts.length === 0
+          ? '0 cuts (uncut)'
+          : `${digest.cuts.length} cut${digest.cuts.length !== 1 ? 's' : ''} \u00b7 ${digest.fragments.length} fragment${digest.fragments.length !== 1 ? 's' : ''}`;
+      svg += `<text x="${mcx}" y="${mcy - 14}" text-anchor="middle" dominant-baseline="central" font-size="15" font-weight="700" fill="var(--text-primary, #1e293b)" font-family="Inter, sans-serif">${escHtml(name.length > 20 ? name.slice(0, 19) + '\u2026' : name)}</text>`;
+      svg += `<text x="${mcx}" y="${mcy + 6}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="var(--text-secondary, #64748b)" font-family="Inter, sans-serif">${total.toLocaleString()} bp (circular)</text>`;
+      svg += `<text x="${mcx}" y="${mcy + 24}" text-anchor="middle" dominant-baseline="central" font-size="10.5" fill="var(--text-muted, #6b7584)" font-family="Inter, sans-serif">${cutSummary}</text>`;
+
+      digestMapSvg.innerHTML = svg;
+    } else {
+      // Linear Digestion Map
+      const W = 580, H = 360;
+      const padL = 36, padR = 36, mapW = W - padL - padR;
+      const bbY = 188, fragH = 22;
+      digestMapSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+
+      const bpToX = bp => padL + ((bp - 1) / Math.max(1, total)) * mapW;
+      const bpToXEnd = bp => padL + (bp / Math.max(1, total)) * mapW;
+
+      let svg = '';
+      // Header text
+      const cutSummary = _digestState.enzymes.length === 0
+        ? 'No enzymes selected'
+        : digest.cuts.length === 0
+          ? '0 cuts (uncut)'
+          : `${digest.cuts.length} cut${digest.cuts.length !== 1 ? 's' : ''} \u00b7 ${digest.fragments.length} fragment${digest.fragments.length !== 1 ? 's' : ''}`;
+      svg += `<text x="${padL}" y="26" font-size="14" font-weight="700" fill="var(--text-primary, #1e293b)" font-family="Inter, sans-serif">${escHtml(name)}</text>`;
+      svg += `<text x="${W - padR}" y="26" text-anchor="end" font-size="11" fill="var(--text-secondary, #64748b)" font-family="Inter, sans-serif">${total.toLocaleString()} bp (linear) \u00b7 ${cutSummary}</text>`;
+
+      // End caps 5' and 3'
+      svg += `<text x="${padL - 8}" y="${bbY}" text-anchor="end" dominant-baseline="central" font-size="10" font-weight="600" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">5\u2032</text>`;
+      svg += `<text x="${W - padR + 8}" y="${bbY}" text-anchor="start" dominant-baseline="central" font-size="10" font-weight="600" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">3\u2032</text>`;
+
+      // Scale bar below fragments
+      const scaleY = bbY + fragH / 2 + 22;
+      svg += `<line x1="${padL}" y1="${scaleY}" x2="${padL + mapW}" y2="${scaleY}" stroke="var(--border, #cbd5e1)" stroke-width="1"/>`;
+      const tickStep = niceRound(total / 8);
+      for (let bp = 0; bp <= total; bp += tickStep) {
+        const x = padL + (bp / total) * mapW;
+        svg += `<line x1="${x.toFixed(1)}" y1="${scaleY - 3}" x2="${x.toFixed(1)}" y2="${scaleY + 4}" stroke="var(--text-muted, #94a3b8)" stroke-width="1"/>`;
+        svg += `<text x="${x.toFixed(1)}" y="${scaleY + 15}" text-anchor="middle" font-size="9" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">${bp === 0 ? '1' : formatBp(bp, 'short')}</text>`;
+      }
+
+      // Optional plasmid features strip below scale
+      if (_digestState.showFeatures && features.length > 0) {
+        const featY = scaleY + 34;
+        svg += `<text x="${padL}" y="${featY - 7}" font-size="9" font-weight="600" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">FEATURES</text>`;
+        features.forEach(f => {
+          if (f.visible === false || f.start > f.end) return;
+          const x1 = bpToX(f.start), x2 = bpToXEnd(f.end);
+          const w = Math.max(2, x2 - x1);
+          svg += `<rect x="${x1.toFixed(1)}" y="${featY}" width="${w.toFixed(1)}" height="12" rx="3" fill="${f.color}" opacity="0.45"><title>${escHtml(f.name)} (${f.start.toLocaleString()}..${f.end.toLocaleString()} bp)</title></rect>`;
+          if (w > 42) {
+            svg += `<text x="${(x1 + w / 2).toFixed(1)}" y="${featY + 6}" text-anchor="middle" dominant-baseline="central" font-size="8.5" font-weight="600" fill="var(--text-primary, #1e293b)" font-family="Inter, sans-serif" style="pointer-events:none">${escHtml(f.name.length > Math.floor(w / 6) ? f.name.slice(0, Math.max(3, Math.floor(w / 6) - 1)) + '\u2026' : f.name)}</text>`;
+          }
+        });
+      }
+
+      // Fragment bars
+      digest.fragments.forEach(f => {
+        const x1Raw = bpToX(f.start);
+        const x2Raw = bpToXEnd(f.end);
+        const rawW = x2Raw - x1Raw;
+        const gap = digest.cuts.length > 0 ? Math.min(2.5, rawW * 0.25) : 0;
+        const x1 = x1Raw + (f.leftCut ? gap / 2 : 0);
+        const x2 = x2Raw - (f.rightCut ? gap / 2 : 0);
+        const w = Math.max(2, x2 - x1);
+        const isAct = activeId === f.id;
+        const dimmed = activeId && !isAct;
+        const h = isAct ? fragH + 4 : fragH;
+        svg += `<rect class="digest-frag-seg${isAct ? ' active' : ''}" data-frag-id="${f.id}" x="${x1.toFixed(1)}" y="${(bbY - h / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${h}" rx="4" fill="${f.color}" opacity="${dimmed ? 0.3 : isAct ? 1 : 0.85}"/>`;
+
+        if (_digestState.showFragLabels && w >= 42) {
+          const lbl = f.length >= 1000 ? _digestFormatBp(f.length) : f.length + ' bp';
+          svg += `<text x="${(x1 + w / 2).toFixed(1)}" y="${bbY}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-weight="700" fill="#ffffff" font-family="Inter, sans-serif" style="pointer-events:none">${lbl}</text>`;
+        } else if (_digestState.showFragLabels && w >= 20) {
+          svg += `<text x="${(x1 + w / 2).toFixed(1)}" y="${bbY}" text-anchor="middle" dominant-baseline="central" font-size="8.5" font-weight="700" fill="#ffffff" font-family="Inter, sans-serif" style="pointer-events:none">#${f.id}</text>`;
+        }
+      });
+
+      // Blocked methylation sites on linear map
+      (digest.blockedCuts || []).forEach(b => {
+        const x = bpToX(b.pos);
+        const enzLbl = b.enzymes.map(e => e.name).join('/');
+        const reasonLbl = b.reasons.join(', ');
+        svg += `<g opacity="0.65"><title>${escHtml(enzLbl)} at ${b.pos.toLocaleString()} bp \u2014 blocked (${escHtml(reasonLbl)})</title>`;
+        svg += `<line x1="${x.toFixed(1)}" y1="${bbY - fragH / 2 - 12}" x2="${x.toFixed(1)}" y2="${bbY + fragH / 2 + 4}" stroke="#d97706" stroke-width="1.3" stroke-dasharray="2,2"/>`;
+        svg += `<text x="${x.toFixed(1)}" y="${bbY - fragH / 2 - 15}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-weight="700" fill="#d97706" font-family="Inter, sans-serif">\u00d7</text>`;
+        svg += `</g>`;
+      });
+
+      // Vertical cut lines + staggered enzyme labels above
+      const placedRows = []; // track rightmost x per vertical row
+      const rowHeight = 16;
+      const baseLblY = bbY - fragH / 2 - 22;
+      digest.cuts.forEach(c => {
+        const x = bpToX(c.pos);
+        const primaryColor = _digestEnzColor(c.enzymes[0].name);
+        const enzLabel = c.enzymes.map(e => e.name).join('/');
+        const text = `${enzLabel} (${c.pos.toLocaleString()})`;
+        const estW = text.length * 5.8 + 10;
+        let rowIdx = 0;
+        while (rowIdx < 6) {
+          if (placedRows[rowIdx] == null || x - estW / 2 > placedRows[rowIdx] + 4) break;
+          rowIdx++;
+        }
+        const ly = Math.max(46, baseLblY - rowIdx * rowHeight);
+        placedRows[rowIdx] = x + estW / 2;
+
+        svg += `<line x1="${x.toFixed(1)}" y1="${ly + 6}" x2="${x.toFixed(1)}" y2="${bbY + fragH / 2 + 5}" stroke="${primaryColor}" stroke-width="1.5" stroke-dasharray="3,2"/>`;
+        svg += `<circle cx="${x.toFixed(1)}" cy="${bbY - fragH / 2 - 4}" r="2.5" fill="${primaryColor}"/>`;
+        const clampedX = Math.max(padL + estW / 2, Math.min(W - padR - estW / 2, x));
+        svg += `<text x="${clampedX.toFixed(1)}" y="${ly}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-weight="600" fill="${primaryColor}" font-family="Inter, sans-serif">${escHtml(text)}</text>`;
+      });
+
+      digestMapSvg.innerHTML = svg;
+    }
+  }
+
+  // Render Virtual Agarose Gel Electrophoresis SVG
+  function _renderVirtualGel(digest) {
+    const isPub = _digestState.gelStyle === 'pub';
+    digestGelStage.classList.toggle('gel-pub', isPub);
+
+    const ladder = _getActiveLadder(_digestState.ladder);
+    const agarose = _digestState.agarose;
+    const activeId = _digestState.hoveredFragId || _digestState.selectedFragId;
+
+    // Build lane definitions
+    const lanes = [];
+    // Optional uncut lane
+    if (_digestState.showUncut && digest.seqLen > 0) {
+      if (digest.circular) {
+        lanes.push({
+          id: 'uncut',
+          label: 'Uncut',
+          sublabel: 'sc / oc',
+          bands: [
+            { bp: Math.round(digest.seqLen * 0.72), trueBp: digest.seqLen, label: `${_digestFormatBp(digest.seqLen)} (sc)`, mass: 1.0, isUncut: true, title: `Uncut supercoiled plasmid (${digest.seqLen.toLocaleString()} bp, migrates ~0.7\u00d7 faster)` },
+            { bp: Math.round(digest.seqLen * 1.42), trueBp: digest.seqLen, label: '', mass: 0.35, isUncut: true, title: `Nicked / open circular form (${digest.seqLen.toLocaleString()} bp)` }
+          ]
+        });
+      } else {
+        lanes.push({
+          id: 'uncut',
+          label: 'Uncut',
+          sublabel: 'linear',
+          bands: [
+            { bp: digest.seqLen, trueBp: digest.seqLen, label: _digestFormatBp(digest.seqLen), mass: 1.0, isUncut: true, title: `Uncut linear DNA (${digest.seqLen.toLocaleString()} bp)` }
+          ]
+        });
+      }
+    }
+
+    // Compare mode: add single-enzyme lanes before combined lane when 2+ enzymes selected
+    const showCompare = _digestState.laneMode === 'compare' && _digestState.enzymes.length >= 2;
+    if (showCompare) {
+      const seq = getSequence();
+      const singleNames = _digestState.enzymes.slice(0, 6);
+      singleNames.forEach(enzName => {
+        const subDigest = computeRestrictionDigest(seq, [enzName], _digestState.circular, _digestState.methylation);
+        const maxLen = Math.max(1, ...subDigest.fragments.map(f => f.length));
+        const bands = subDigest.fragments.map(f => {
+          const effBp = f.uncut && _digestState.circular ? Math.round(f.length * 0.72) : f.length;
+          return {
+            bp: effBp,
+            trueBp: f.length,
+            mass: Math.max(0.26, Math.pow(f.length / maxLen, 0.45)),
+            isUncut: f.uncut,
+            title: `${enzName}: ${f.length.toLocaleString()} bp${f.uncut ? ' (uncut)' : ''}`
+          };
+        });
+        lanes.push({
+          id: 'single-' + enzName,
+          label: enzName,
+          color: _digestEnzColor(enzName),
+          bands
+        });
+      });
+    }
+
+    // Main combined digest lane
+    const combLabel = _digestState.enzymes.length === 0
+      ? 'Sample'
+      : _digestState.enzymes.length === 1
+        ? _digestState.enzymes[0]
+        : showCompare
+          ? 'Combined'
+          : _digestState.enzymes.length <= 2
+            ? _digestState.enzymes.join(' + ')
+            : `${_digestState.enzymes.length} enzymes`;
+    const maxFragLen = Math.max(1, ...digest.fragments.map(f => f.length));
+    const combBands = digest.fragments.map(f => {
+      const effBp = f.uncut && _digestState.circular ? Math.round(f.length * 0.72) : f.length;
+      return {
+        bp: effBp,
+        trueBp: f.length,
+        fragId: f.id,
+        fragColor: f.color,
+        mass: Math.max(0.28, Math.pow(f.length / maxFragLen, 0.45)),
+        isUncut: f.uncut,
+        title: f.uncut
+          ? `Uncut: ${f.length.toLocaleString()} bp`
+          : `Fragment #${f.id}: ${f.length.toLocaleString()} bp (${f.pct.toFixed(1)}%)`
+      };
+    });
+    lanes.push({
+      id: 'combined',
+      label: combLabel,
+      isPrimary: true,
+      bands: combBands
+    });
+
+    // Layout geometry
+    const totalLanes = 1 + lanes.length; // Ladder + sample lanes
+    const ladderLabelW = 54;
+    const rightLabelW = _digestState.showBandLabels ? 74 : 20;
+    const laneSlotW = totalLanes <= 3 ? 82 : totalLanes <= 5 ? 64 : 52;
+    const W = Math.max(360, ladderLabelW + totalLanes * laneSlotW + rightLabelW + 16);
+    const H = 460;
+    const gelTop = 54;
+    const gelBottom = H - 38;
+    const wellY = gelTop + 14;
+    const runTop = wellY + 14;
+    const runBottom = gelBottom - 16;
+    const runH = runBottom - runTop;
+
+    const bpToY = bp => runTop + _gelMigration(bp, agarose) * runH;
+
+    digestGelSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+
+    // Color palette for UV vs Publication style
+    const bgFill = isPub ? '#ffffff' : '#0b0e14';
+    const slabFill = isPub ? '#f8fafc' : 'url(#gel-uv-slab)';
+    const slabStroke = isPub ? '#cbd5e1' : '#1f2937';
+    const wellFill = isPub ? '#e2e8f0' : '#05070a';
+    const wellStroke = isPub ? '#94a3b8' : '#263244';
+    const headerText = isPub ? '#1e293b' : '#cbd5e1';
+    const subText = isPub ? '#64748b' : '#94a3b8';
+    const ladderBandColor = isPub ? '#334155' : '#93c5fd';
+    const sampleBandColor = isPub ? '#0f172a' : '#e2f2ff';
+    const highlightBandColor = isPub ? '#4f46e5' : '#38bdf8';
+
+    let svg = `<defs>
+      <linearGradient id="gel-uv-slab" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#131924"/>
+        <stop offset="55%" stop-color="#0f1520"/>
+        <stop offset="100%" stop-color="#151d2b"/>
+      </linearGradient>
+      <filter id="gel-glow" x="-25%" y="-80%" width="150%" height="260%">
+        <feGaussianBlur stdDeviation="2.2" result="blur"/>
+        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>`;
+
+    // Background & gel slab
+    svg += `<rect x="0" y="0" width="${W}" height="${H}" fill="${bgFill}"/>`;
+    const slabX = ladderLabelW - 4;
+    const slabW = totalLanes * laneSlotW + 8;
+    svg += `<rect x="${slabX}" y="${gelTop}" width="${slabW}" height="${gelBottom - gelTop}" rx="8" fill="${slabFill}" stroke="${slabStroke}" stroke-width="1.2"/>`;
+
+    // Polarity signs (- at wells, + at bottom)
+    svg += `<text x="${slabX + slabW + 7}" y="${wellY + 4}" font-size="11" font-weight="700" fill="${subText}" font-family="Inter, sans-serif">\u2212</text>`;
+    svg += `<text x="${slabX + slabW + 7}" y="${gelBottom - 6}" font-size="11" font-weight="700" fill="${subText}" font-family="Inter, sans-serif">+</text>`;
+
+    const bandW = Math.min(46, laneSlotW - 18);
+
+    // Helper to draw a lane well + header
+    const drawLaneHeader = (laneIdx, label, accentColor) => {
+      const cxLane = ladderLabelW + laneIdx * laneSlotW + laneSlotW / 2;
+      const wx = cxLane - bandW / 2;
+      svg += `<rect x="${wx.toFixed(1)}" y="${wellY}" width="${bandW}" height="7" rx="1.5" fill="${wellFill}" stroke="${wellStroke}" stroke-width="1"/>`;
+      const trunc = label.length > 13 ? label.slice(0, 12) + '\u2026' : label;
+      svg += `<text x="${cxLane.toFixed(1)}" y="${gelTop - 10}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${accentColor || headerText}" font-family="Inter, sans-serif"><title>${escHtml(label)}</title>${escHtml(trunc)}</text>`;
+      return cxLane;
+    };
+
+    // Lane 0: DNA Ladder
+    const ladderCx = drawLaneHeader(0, 'M', subText);
+    const ladderLabels = [];
+    ladder.bands.forEach(bp => {
+      const y = bpToY(bp);
+      const isBright = ladder.bright.includes(bp);
+      const bh = isBright ? 3.4 : 2.1;
+      const op = isBright ? (isPub ? 0.92 : 0.9) : (isPub ? 0.58 : 0.52);
+      const glow = !isPub && isBright ? ' filter="url(#gel-glow)"' : '';
+      svg += `<rect x="${(ladderCx - bandW / 2).toFixed(1)}" y="${(y - bh / 2).toFixed(1)}" width="${bandW}" height="${bh}" rx="1.2" fill="${ladderBandColor}" opacity="${op}"${glow}><title>${bp.toLocaleString()} bp (${escHtml(ladder.name)})</title></rect>`;
+      ladderLabels.push({ bp, y, isBright, rawY: y });
+    });
+
+    // Thin/relax ladder labels so they never overlap
+    const visibleLadderLabels = [];
+    ladderLabels.forEach(item => {
+      const prev = visibleLadderLabels[visibleLadderLabels.length - 1];
+      if (!prev || Math.abs(item.y - prev.y) >= 12 || item.isBright) {
+        if (prev && Math.abs(item.y - prev.y) < 11 && item.isBright && !prev.isBright) {
+          visibleLadderLabels.pop();
+        }
+        visibleLadderLabels.push(item);
+      }
+    });
+    _relaxLabelY(visibleLadderLabels, 11.5, runTop, runBottom);
+    visibleLadderLabels.forEach(item => {
+      svg += `<line x1="${slabX - 4}" y1="${item.rawY.toFixed(1)}" x2="${slabX}" y2="${item.rawY.toFixed(1)}" stroke="${subText}" stroke-width="0.8" opacity="0.6"/>`;
+      svg += `<text x="${slabX - 7}" y="${item.y.toFixed(1)}" text-anchor="end" dominant-baseline="central" font-size="${item.isBright ? 9.5 : 8.5}" font-weight="${item.isBright ? 700 : 500}" fill="${item.isBright ? headerText : subText}" font-family="SF Mono, Consolas, monospace">${_digestLadderLabel(item.bp)}</text>`;
+    });
+
+    // Sample lanes
+    const primaryRightLabels = [];
+    lanes.forEach((lane, idx) => {
+      const laneIdx = idx + 1;
+      const laneCx = drawLaneHeader(laneIdx, lane.label, lane.isPrimary ? (isPub ? '#4f46e5' : '#7dd3fc') : lane.color);
+
+      // Cluster co-migrating bands (within 2.2px) to accumulate brightness cleanly
+      const sortedBands = [...lane.bands].sort((a, b) => a.bp - b.bp);
+      const clusters = [];
+      sortedBands.forEach(b => {
+        const y = bpToY(b.bp);
+        const last = clusters[clusters.length - 1];
+        if (last && Math.abs(last.y - y) < 2.2) {
+          last.items.push(b);
+          last.y = (last.y * (last.items.length - 1) + y) / last.items.length;
+        } else {
+          clusters.push({ y, items: [b] });
+        }
+      });
+
+      clusters.forEach(cl => {
+        const hasActive = cl.items.some(b => b.fragId != null && b.fragId === activeId);
+        const totalMass = Math.min(1.25, cl.items.reduce((s, b) => s + b.mass, 0));
+        const bh = Math.min(5.2, 2.2 + totalMass * 1.9 + (cl.items.length > 1 ? 0.6 : 0));
+        const op = hasActive ? 1 : Math.min(0.96, 0.38 + totalMass * 0.56);
+        const fill = hasActive ? highlightBandColor : sampleBandColor;
+        const glow = !isPub ? ' filter="url(#gel-glow)"' : '';
+        const primaryFragId = cl.items[0].fragId;
+        const dataAttr = primaryFragId != null ? ` data-frag-id="${primaryFragId}"` : '';
+        const titles = cl.items.map(b => b.title).join('\n');
+
+        svg += `<g class="digest-gel-band${hasActive ? ' active' : ''}"${dataAttr}>`;
+        // Wider invisible hit target for easy hover/clicking
+        svg += `<rect x="${(laneCx - bandW / 2 - 4).toFixed(1)}" y="${(cl.y - 6).toFixed(1)}" width="${bandW + 8}" height="12" fill="transparent"><title>${escHtml(titles)}</title></rect>`;
+        svg += `<rect x="${(laneCx - bandW / 2).toFixed(1)}" y="${(cl.y - bh / 2).toFixed(1)}" width="${bandW}" height="${bh.toFixed(1)}" rx="1.6" fill="${fill}" opacity="${op.toFixed(2)}"${glow}><title>${escHtml(titles)}</title></rect>`;
+        if (hasActive) {
+          svg += `<rect x="${(laneCx - bandW / 2 - 3).toFixed(1)}" y="${(cl.y - bh / 2 - 2.5).toFixed(1)}" width="${bandW + 6}" height="${(bh + 5).toFixed(1)}" rx="3" fill="none" stroke="${highlightBandColor}" stroke-width="1.3" opacity="0.9"/>`;
+        }
+        svg += `</g>`;
+
+        // Collect right-side labels for primary combined lane
+        if (lane.isPrimary && _digestState.showBandLabels) {
+          const uniqueSizes = [...new Set(cl.items.map(b => b.trueBp))].sort((a, b) => b - a);
+          let lbl;
+          if (cl.items.length > 1 && uniqueSizes.length === 1) {
+            lbl = `${uniqueSizes[0].toLocaleString()} (\u00d7${cl.items.length})`;
+          } else if (cl.items.length > 1) {
+            lbl = `${uniqueSizes[0].toLocaleString()} (\u00d7${cl.items.length})`;
+          } else {
+            lbl = `${cl.items[0].trueBp.toLocaleString()}${cl.items[0].isUncut ? '*' : ''}`;
+          }
+          primaryRightLabels.push({
+            y: cl.y, rawY: cl.y, label: lbl, fragId: primaryFragId, active: hasActive,
+            xEdge: laneCx + bandW / 2
+          });
+        }
+      });
+    });
+
+    // Draw right-side fragment size callouts for primary lane
+    if (primaryRightLabels.length > 0) {
+      _relaxLabelY(primaryRightLabels, 11.5, runTop, runBottom);
+      const labelX = slabX + slabW + 16;
+      primaryRightLabels.forEach(item => {
+        const col = item.active ? highlightBandColor : subText;
+        svg += `<polyline points="${(item.xEdge + 3).toFixed(1)},${item.rawY.toFixed(1)} ${(slabX + slabW + 3).toFixed(1)},${item.rawY.toFixed(1)} ${(labelX - 3).toFixed(1)},${item.y.toFixed(1)}" fill="none" stroke="${col}" stroke-width="0.8" opacity="${item.active ? 0.95 : 0.45}"/>`;
+        svg += `<text x="${labelX.toFixed(1)}" y="${item.y.toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="9" font-weight="${item.active ? 700 : 500}" fill="${item.active ? highlightBandColor : headerText}" font-family="SF Mono, Consolas, monospace" class="digest-gel-band" data-frag-id="${item.fragId}">${escHtml(item.label)}</text>`;
+      });
+    }
+
+    // Gel metadata footer
+    const activeMeth = [];
+    if (_digestState.methylation.dam) activeMeth.push('Dam');
+    if (_digestState.methylation.dcm) activeMeth.push('Dcm');
+    if (_digestState.methylation.cpg) activeMeth.push('CpG');
+    const methTxt = activeMeth.length > 0 ? ` \u00b7 ${activeMeth.join('/')}` : '';
+    const footerTxt = `${agarose.toFixed(1)}% agarose \u00b7 ${ladder.name} \u00b7 ${digest.circular ? 'Circular' : 'Linear'}${methTxt}`;
+    svg += `<text x="${(slabX + slabW / 2).toFixed(1)}" y="${H - 15}" text-anchor="middle" font-size="10" fill="${subText}" font-family="Inter, sans-serif">${escHtml(footerTxt)}</text>`;
+
+    digestGelSvg.innerHTML = svg;
+  }
+
+  // Render Fragment Table
+  function _renderDigestTable(digest) {
+    const activeId = _digestState.hoveredFragId || _digestState.selectedFragId;
+    const rows = [...digest.fragments];
+    if (_digestState.sortBy === 'size') {
+      rows.sort((a, b) => b.length - a.length || a.start - b.start);
+    } else {
+      rows.sort((a, b) => a.posOrder - b.posOrder);
+    }
+
+    // Stats bar
+    if (_digestState.enzymes.length === 0) {
+      digestStats.innerHTML = 'Select one or more enzymes above to simulate digestion';
+    } else if (digest.cuts.length === 0) {
+      digestStats.innerHTML = `<strong>0 cuts</strong> \u00b7 Uncut ${digest.circular ? 'circular' : 'linear'} DNA (${digest.seqLen.toLocaleString()} bp)`;
+    } else {
+      const largest = Math.max(...rows.map(r => r.length));
+      const smallest = Math.min(...rows.map(r => r.length));
+      digestStats.innerHTML = `<strong>${digest.fragments.length} fragment${digest.fragments.length !== 1 ? 's' : ''}</strong> from <strong>${digest.cuts.length} cut${digest.cuts.length !== 1 ? 's' : ''}</strong> \u00b7 Range: ${smallest.toLocaleString()} \u2013 ${largest.toLocaleString()} bp \u00b7 Total: ${digest.seqLen.toLocaleString()} bp`;
+    }
+
+    const fmtEnd = (cut, sideLabel) => {
+      if (!cut) return `<span class="digest-end-badge"><span class="digest-end-oh">${sideLabel}</span></span>`;
+      const names = cut.enzymes.map(e => escHtml(e.name)).join('/');
+      const oh = getOverhangInfo(cut.enzymes[0]);
+      const col = _digestEnzColor(cut.enzymes[0].name);
+      return `<span class="digest-end-badge"><span style="color:${col};font-weight:600">${names}</span><span class="digest-end-oh">${oh.label}</span></span>`;
+    };
+
+    let html = '';
+    rows.forEach(f => {
+      const isAct = activeId === f.id;
+      const coordStr = f.uncut
+        ? `1 \u2013 ${f.end.toLocaleString()} (uncut)`
+        : `${f.start.toLocaleString()} \u2013 ${f.end.toLocaleString()}${f.wraps ? ' \u21bb' : ''}`;
+      const featsStr = f.features.length > 0 ? f.features.join(', ') : '<span style="opacity:.45">-</span>';
+      html += `<tr data-frag-id="${f.id}" class="${isAct ? 'active' : ''}">
+        <td><span class="digest-frag-num"><span class="digest-frag-swatch" style="background:${f.color}"></span>#${f.id}</span></td>
+        <td class="digest-frag-len">${f.length.toLocaleString()} bp</td>
+        <td class="digest-frag-pct">${f.pct.toFixed(1)}%</td>
+        <td class="digest-frag-coords">${coordStr}</td>
+        <td>${fmtEnd(f.leftCut, f.uncut ? 'Uncut' : '5\u2032 end')}</td>
+        <td>${fmtEnd(f.rightCut, f.uncut ? 'Uncut' : '3\u2032 end')}</td>
+        <td class="digest-frag-feats" title="${escHtml(f.features.join(', '))}">${featsStr}</td>
+        <td><div class="digest-row-actions"><button class="digest-open-tab" data-open-frag="${f.id}" title="Open fragment #${f.id} in a new PlasmidStudio tab">Open in tab</button><button class="digest-copy-seq" data-copy-frag="${f.id}" title="Copy DNA sequence of fragment #${f.id}">Copy seq</button></div></td>
+      </tr>`;
+    });
+    digestFragTbody.innerHTML = html;
+  }
+
+  function _updateDigestDetailBar(digest) {
+    const activeId = _digestState.hoveredFragId || _digestState.selectedFragId;
+    if (!activeId || !digest) {
+      digestDetailBar.textContent = 'Hover or click a fragment on the map, gel, or table to inspect it.';
+      return;
+    }
+    const f = digest.fragments.find(fr => fr.id === activeId);
+    if (!f) return;
+    const leftName = f.leftCut ? f.leftCut.enzymes.map(e => e.name).join('/') : (f.uncut ? 'Uncut' : '5\u2032 end');
+    const rightName = f.rightCut ? f.rightCut.enzymes.map(e => e.name).join('/') : (f.uncut ? 'Uncut' : '3\u2032 end');
+    const featInfo = f.features.length > 0 ? ` \u00b7 Features: ${escHtml(f.features.slice(0, 4).join(', '))}${f.features.length > 4 ? '\u2026' : ''}` : '';
+    digestDetailBar.innerHTML = `<span class="digest-frag-swatch" style="display:inline-block;vertical-align:-1px;margin-right:6px;background:${f.color}"></span><strong>Fragment #${f.id}</strong>: ${f.length.toLocaleString()} bp (${f.pct.toFixed(1)}%) \u00b7 ${f.start.toLocaleString()}\u2013${f.end.toLocaleString()}${f.wraps ? ' (wraps origin)' : ''} \u00b7 ${escHtml(leftName)} \u2192 ${escHtml(rightName)} \u00b7 GC ${f.gc.toFixed(1)}%${featInfo}`;
+  }
+
+  function _renderDigestChips() {
+    if (_digestState.enzymes.length === 0) {
+      digestChips.innerHTML = '<span class="digest-chips-placeholder">Select one or more restriction enzymes above to generate a digestion map and virtual gel.</span>';
+      digestClearBtn.disabled = true;
+      digestAddMarkersBtn.disabled = true;
+      return;
+    }
+    digestClearBtn.disabled = false;
+    let totalCuts = 0;
+    let html = '';
+    _digestState.enzymes.forEach(name => {
+      const scan = _digestState.scanCache.find(s => s.enzyme.name === name);
+      const n = scan ? scan.sites.length : 0;
+      const nb = scan && scan.blocked ? scan.blocked.length : 0;
+      totalCuts += n;
+      const col = _digestEnzColor(name);
+      const titleMsg = `${name}: ${n} cut site${n !== 1 ? 's' : ''}` + (nb > 0 ? `, ${nb} blocked by methylation` : '');
+      const countTxt = nb > 0 ? `${n} (${nb}\u00d7)` : String(n);
+      html += `<span class="digest-chip${n === 0 ? ' zero-cuts' : ''}" title="${escHtml(titleMsg)}">
+        <span class="digest-chip-dot" style="background:${col}"></span>
+        <span>${escHtml(name)}</span>
+        <span class="digest-chip-count">${countTxt}</span>
+        <button class="digest-chip-rm" data-rm-enz="${escHtml(name)}" aria-label="Remove ${escHtml(name)}">&times;</button>
+      </span>`;
+    });
+    digestChips.innerHTML = html;
+    digestAddMarkersBtn.disabled = totalCuts === 0;
+  }
+
+  function _renderDigestDropdown() {
+    const query = digestEnzSearch.value.trim().toLowerCase();
+    const filt = digestEnzFilter.value;
+    const items = _digestState.scanCache.filter(r => {
+      if (query && !r.enzyme.name.toLowerCase().includes(query) && !r.enzyme.seq.toLowerCase().includes(query)) return false;
+      const n = r.sites.length;
+      if (filt === 'cutting') return n > 0;
+      if (filt === '1') return n === 1;
+      if (filt === '2') return n === 2;
+      if (filt === '3') return n > 0 && n <= 3;
+      return true;
+    }).sort((a, b) => {
+      // Selected enzymes first, then cutting before non-cutting, then alphabetical
+      const as = _digestState.enzymes.includes(a.enzyme.name) ? 0 : 1;
+      const bs = _digestState.enzymes.includes(b.enzyme.name) ? 0 : 1;
+      if (as !== bs) return as - bs;
+      const ac = a.sites.length > 0 ? 0 : 1;
+      const bc = b.sites.length > 0 ? 0 : 1;
+      if (ac !== bc) return ac - bc;
+      return a.enzyme.name.localeCompare(b.enzyme.name);
+    });
+
+    if (items.length === 0) {
+      digestEnzDropdown.innerHTML = '<div class="digest-enz-opt-empty">No restriction enzymes match your filter.</div>';
+      return;
+    }
+
+    let html = '';
+    items.forEach(r => {
+      const sel = _digestState.enzymes.includes(r.enzyme.name);
+      const n = r.sites.length;
+      const nb = r.blocked ? r.blocked.length : 0;
+      const oh = getOverhangInfo(r.enzyme);
+      const sens = RE_METHYLATION[r.enzyme.name];
+      const methTag = nb > 0
+        ? `<span class="digest-enz-opt-meth" title="${nb} site${nb !== 1 ? 's' : ''} blocked by methylation">${nb} blocked</span>`
+        : (sens && sens.requiresDam ? '<span class="digest-enz-opt-meth" title="Requires Dam methylation">Dam+</span>' : '');
+      html += `<div class="digest-enz-opt${sel ? ' selected' : ''}" data-pick-enz="${escHtml(r.enzyme.name)}" role="option" aria-selected="${sel}">
+        <input type="checkbox" ${sel ? 'checked' : ''} tabindex="-1" aria-hidden="true">
+        <span class="digest-enz-opt-name">${escHtml(r.enzyme.name)}</span>
+        <span class="digest-enz-opt-seq">${escHtml(r.enzyme.seq)}</span>
+        <span class="digest-enz-opt-oh">${oh.label}</span>
+        <span class="digest-enz-opt-cuts${n === 0 ? ' zero' : ''}">${n} cut${n !== 1 ? 's' : ''}${methTag}</span>
+      </div>`;
+    });
+    digestEnzDropdown.innerHTML = html;
+  }
+
+  function _getMatchingBuiltinSeq(name, len) {
+    const n = (name || '').trim().toLowerCase();
+    if (n === 'puc19' && (!len || len === 2686)) return { label: 'pUC19 (2,686 bp)', seq: TEMPLATE_SEQS.pUC19 };
+    if ((n === 'pet-28a(+)' || n === 'pet-28a') && (!len || len === 5369)) return { label: 'pET-28a(+) (5,369 bp)', seq: TEMPLATE_SEQS['pET-28a'] };
+    return null;
+  }
+
+  function _updateDigestAll(recompute) {
+    const seq = getSequence();
+    const name = $plasmidName.value || 'Untitled';
+    if (!seq) {
+      const curLen = parseInt($seqLength.value) || 0;
+      digestSubtitle.textContent = `${name} \u00b7 No DNA sequence`;
+      digestNoSeq.style.display = 'flex';
+      digestContent.style.display = 'none';
+      digestAddMarkersBtn.disabled = true;
+      digestExportBtn.disabled = true;
+      const desc = $('digest-no-seq-desc');
+      const loadBuiltinBtn = $('digest-load-builtin-seq');
+      const builtin = _getMatchingBuiltinSeq(name, curLen);
+      if (desc) {
+        desc.innerHTML = `<strong>${escHtml(name)}</strong> currently has only a length (${curLen.toLocaleString()} bp) and no nucleotide sequence. Restriction digestion requires a DNA sequence to locate enzyme cut sites.`;
+      }
+      if (loadBuiltinBtn) {
+        if (builtin && builtin.seq) {
+          loadBuiltinBtn.textContent = `Load ${builtin.label} Sequence`;
+          loadBuiltinBtn.style.display = '';
+        } else {
+          loadBuiltinBtn.style.display = 'none';
+        }
+      }
+      return;
+    }
+    digestNoSeq.style.display = 'none';
+    digestContent.style.display = 'flex';
+    digestExportBtn.disabled = false;
+    const activeMeth = [];
+    if (_digestState.methylation.dam) activeMeth.push('Dam');
+    if (_digestState.methylation.dcm) activeMeth.push('Dcm');
+    if (_digestState.methylation.cpg) activeMeth.push('CpG');
+    const methSub = activeMeth.length > 0 ? ` \u00b7 ${activeMeth.join('/')}` : '';
+    digestSubtitle.textContent = `${name} \u00b7 ${seq.length.toLocaleString()} bp \u00b7 ${_digestState.circular ? 'Circular' : 'Linear'}${methSub}`;
+
+    const mapEnzs = _digestMapMarkerEnzymes();
+    digestFromMarkersBtn.style.display = mapEnzs.length > 0 ? '' : 'none';
+    if (mapEnzs.length > 0) {
+      digestFromMarkersBtn.textContent = `Use map RE (${mapEnzs.length})`;
+    }
+
+    if (recompute || !_digestState.lastDigest) {
+      _digestState.lastDigest = computeRestrictionDigest(seq, _digestState.enzymes, _digestState.circular, _digestState.methylation);
+      // Clear selected frag if no longer valid
+      if (_digestState.selectedFragId && !_digestState.lastDigest.fragments.some(f => f.id === _digestState.selectedFragId)) {
+        _digestState.selectedFragId = null;
+      }
+    }
+
+    // Update methylation blocked-sites note
+    const blockedCount = _digestState.lastDigest.blockedCuts ? _digestState.lastDigest.blockedCuts.length : 0;
+    if (blockedCount > 0) {
+      const reasons = [...new Set(_digestState.lastDigest.blockedCuts.flatMap(b => b.reasons))];
+      digestMethNote.textContent = `${blockedCount} site${blockedCount !== 1 ? 's' : ''} blocked (${reasons.join(', ')})`;
+      digestMethNote.style.display = '';
+    } else {
+      digestMethNote.style.display = 'none';
+    }
+
+    _renderDigestChips();
+    _renderDigestMap(_digestState.lastDigest);
+    _renderVirtualGel(_digestState.lastDigest);
+    _renderDigestTable(_digestState.lastDigest);
+    _updateDigestDetailBar(_digestState.lastDigest);
+  }
+
+  function _toggleDigestEnzyme(name) {
+    const idx = _digestState.enzymes.indexOf(name);
+    if (idx >= 0) _digestState.enzymes.splice(idx, 1);
+    else _digestState.enzymes.push(name);
+    _digestState.selectedFragId = null;
+    _digestState.hoveredFragId = null;
+    _renderDigestDropdown();
+    _updateDigestAll(true);
+  }
+
+  function _setDigestHighlight(fragId, isPin) {
+    if (isPin) {
+      _digestState.selectedFragId = _digestState.selectedFragId === fragId ? null : fragId;
+    } else {
+      if (_digestState.hoveredFragId === fragId) return;
+      _digestState.hoveredFragId = fragId;
+    }
+    if (_digestState.lastDigest) {
+      _renderDigestMap(_digestState.lastDigest);
+      _renderVirtualGel(_digestState.lastDigest);
+      _renderDigestTable(_digestState.lastDigest);
+      _updateDigestDetailBar(_digestState.lastDigest);
+    }
+  }
+
+  function openDigestModal(initialEnzymes) {
+    closeAllPopovers();
+    _digestState.circular = viewMode !== 'linear';
+    _digestState.selectedFragId = null;
+    _digestState.hoveredFragId = null;
+    // Sync topology toggle & methylation checkboxes UI
+    $('digest-topo-toggle').querySelectorAll('button').forEach(b => {
+      b.classList.toggle('active', b.dataset.topo === (_digestState.circular ? 'circular' : 'linear'));
+    });
+    if (digestMethDam) digestMethDam.checked = !!_digestState.methylation.dam;
+    if (digestMethDcm) digestMethDcm.checked = !!_digestState.methylation.dcm;
+    if (digestMethCpg) digestMethCpg.checked = !!_digestState.methylation.cpg;
+    _refreshCustomLadderSelect();
+
+    const seq = getSequence();
+    if (seq) {
+      _digestScanEnzymes();
+      if (Array.isArray(initialEnzymes) && initialEnzymes.length > 0) {
+        _digestState.enzymes = [...new Set(initialEnzymes)].filter(n => RE_ENZYMES.some(e => e.name === n));
+      } else {
+        // Keep previously selected enzymes if still valid; otherwise auto-seed from map RE markers if any
+        _digestState.enzymes = _digestState.enzymes.filter(n => RE_ENZYMES.some(e => e.name === n));
+        if (_digestState.enzymes.length === 0) {
+          const mapEnzs = _digestMapMarkerEnzymes();
+          if (mapEnzs.length > 0) _digestState.enzymes = mapEnzs.slice(0, 6);
+        }
+      }
+      digestEnzSearch.value = '';
+      _renderDigestDropdown();
+    }
+
+    _updateDigestAll(true);
+    digestModal.classList.add('open');
+    if (seq) digestEnzSearch.focus();
+  }
+
+  function closeDigestModal() {
+    digestEnzDropdown.classList.remove('open');
+    digestExportMenu.classList.remove('open');
+    digestExportBtn.setAttribute('aria-expanded', 'false');
+    _closeCustomLadderEditor();
+    closeModal(digestModal);
+  }
+
+  // Export helpers for Digestion Map, Virtual Gel, and Combined Figure
+  function _serializeResolvedSvg(svgEl) {
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const vb = (clone.getAttribute('viewBox') || '0 0 560 560').split(/\s+/).map(Number);
+    clone.setAttribute('width', String(vb[2] || 560));
+    clone.setAttribute('height', String(vb[3] || 560));
+    _resolveCssVars(clone);
+    return new XMLSerializer().serializeToString(clone);
+  }
+
+  function _exportSvgAsPng(svgString, w, h, filename, bg) {
+    const scale = 2;
+    const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = w * scale;
+      canvas.height = h * scale;
+      const ctx = canvas.getContext('2d');
+      if (bg) {
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      canvas.toBlob(pngBlob => {
+        if (pngBlob) downloadBlob(pngBlob, filename);
+      }, 'image/png');
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      showToast('PNG export failed', 'error');
+    };
+    img.src = url;
+  }
+
+  function _buildCombinedDigestSvg() {
+    const digest = _digestState.lastDigest;
+    const mapClone = digestMapSvg.cloneNode(true);
+    const gelClone = digestGelSvg.cloneNode(true);
+    _resolveCssVars(mapClone);
+    _resolveCssVars(gelClone);
+
+    const mapVB = (mapClone.getAttribute('viewBox') || '0 0 560 560').split(/\s+/).map(Number);
+    const gelVB = (gelClone.getAttribute('viewBox') || '0 0 380 460').split(/\s+/).map(Number);
+    const isPub = _digestState.gelStyle === 'pub';
+    const bgColor = isPub ? '#ffffff' : getComputedStyle(document.documentElement).getPropertyValue('--bg-card').trim() || '#ffffff';
+    const textPrimary = isPub ? '#1e293b' : getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim() || '#1e293b';
+    const textMuted = isPub ? '#64748b' : getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim() || '#64748b';
+    const borderCol = isPub ? '#e2e8f0' : getComputedStyle(document.documentElement).getPropertyValue('--border').trim() || '#e2e8f0';
+
+    const mapW = mapVB[2] || 560, mapH = mapVB[3] || 560;
+    const gelW = gelVB[2] || 380, gelH = gelVB[3] || 460;
+    const bodyH = Math.max(mapH, gelH);
+    const headerH = 54, footerH = 44, pad = 20, gap = 24;
+    const totalW = pad * 2 + mapW + gap + gelW;
+    const totalH = headerH + bodyH + footerH + pad;
+
+    const name = $plasmidName.value || 'Untitled';
+    const enzStr = _digestState.enzymes.length > 0 ? _digestState.enzymes.join(' + ') : 'Uncut';
+    const sizesStr = digest.fragments
+      .slice().sort((a, b) => b.length - a.length)
+      .slice(0, 12)
+      .map(f => f.length.toLocaleString() + ' bp')
+      .join(', ') + (digest.fragments.length > 12 ? ', \u2026' : '');
+
+    const mapY = headerH + (bodyH - mapH) / 2;
+    const gelY = headerH + (bodyH - gelH) / 2;
+
+    const combined = `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}">
+      <rect x="0" y="0" width="${totalW}" height="${totalH}" fill="${bgColor}"/>
+      <text x="${pad}" y="28" font-size="16" font-weight="700" fill="${textPrimary}" font-family="Inter, -apple-system, sans-serif">${escHtml(name)} \u2014 Restriction Digest (${escHtml(enzStr)})</text>
+      <text x="${totalW - pad}" y="28" text-anchor="end" font-size="12" fill="${textMuted}" font-family="Inter, -apple-system, sans-serif">${digest.seqLen.toLocaleString()} bp \u00b7 ${digest.circular ? 'Circular' : 'Linear'} \u00b7 ${digest.cuts.length} cut${digest.cuts.length !== 1 ? 's' : ''} \u00b7 ${digest.fragments.length} fragment${digest.fragments.length !== 1 ? 's' : ''}</text>
+      <line x1="${pad}" y1="42" x2="${totalW - pad}" y2="42" stroke="${borderCol}" stroke-width="1"/>
+      <g transform="translate(${pad}, ${mapY.toFixed(1)})">${mapClone.innerHTML}</g>
+      <g transform="translate(${pad + mapW + gap}, ${gelY.toFixed(1)})">${gelClone.innerHTML}</g>
+      <line x1="${pad}" y1="${headerH + bodyH + 6}" x2="${totalW - pad}" y2="${headerH + bodyH + 6}" stroke="${borderCol}" stroke-width="1"/>
+      <text x="${pad}" y="${headerH + bodyH + 28}" font-size="11" fill="${textMuted}" font-family="Inter, -apple-system, sans-serif">Fragments: ${escHtml(sizesStr)}</text>
+    </svg>`;
+    return { svg: combined, width: totalW, height: totalH, bg: bgColor };
+  }
+
+  function _handleDigestExport(kind) {
+    const digest = _digestState.lastDigest;
+    if (!digest || digest.seqLen === 0) return;
+    const base = getPlasmidFilename();
+    const enzTag = _digestState.enzymes.length > 0
+      ? '_' + _digestState.enzymes.slice(0, 3).join('-').replace(/[^a-zA-Z0-9_-]/g, '')
+      : '_digest';
+
+    // Temporarily clear hover/selection highlight for clean publication export
+    const prevSel = _digestState.selectedFragId;
+    const prevHov = _digestState.hoveredFragId;
+    _digestState.selectedFragId = null;
+    _digestState.hoveredFragId = null;
+    _renderDigestMap(digest);
+    _renderVirtualGel(digest);
+
+    if (kind === 'map-svg') {
+      const src = _serializeResolvedSvg(digestMapSvg);
+      downloadBlob(new Blob([src], { type: 'image/svg+xml;charset=utf-8' }), `${base}${enzTag}_map.svg`);
+      showToast('Digestion map exported as SVG', 'success');
+    } else if (kind === 'gel-svg') {
+      const src = _serializeResolvedSvg(digestGelSvg);
+      downloadBlob(new Blob([src], { type: 'image/svg+xml;charset=utf-8' }), `${base}${enzTag}_gel.svg`);
+      showToast('Virtual gel exported as SVG', 'success');
+    } else if (kind === 'gel-png') {
+      const src = _serializeResolvedSvg(digestGelSvg);
+      const vb = (digestGelSvg.getAttribute('viewBox') || '0 0 380 460').split(/\s+/).map(Number);
+      _exportSvgAsPng(src, vb[2] || 380, vb[3] || 460, `${base}${enzTag}_gel.png`, _digestState.gelStyle === 'pub' ? '#ffffff' : '#0b0e14');
+      showToast('Virtual gel exported as PNG', 'success');
+    } else if (kind === 'combined-svg') {
+      const { svg } = _buildCombinedDigestSvg();
+      downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${base}${enzTag}_digest.svg`);
+      showToast('Combined digest figure exported as SVG', 'success');
+    } else if (kind === 'combined-png') {
+      const { svg, width, height, bg } = _buildCombinedDigestSvg();
+      _exportSvgAsPng(svg, width, height, `${base}${enzTag}_digest.png`, bg);
+      showToast('Combined digest figure exported as PNG', 'success');
+    } else if (kind === 'csv') {
+      const header = ['Fragment', 'Length (bp)', 'Percent', 'Start', 'End', 'Wraps Origin', "5' End", "3' End", 'GC%', 'Features'];
+      const rows = digest.fragments.slice().sort((a, b) => b.length - a.length).map(f => [
+        '#' + f.id,
+        f.length,
+        f.pct.toFixed(1) + '%',
+        f.start,
+        f.end,
+        f.wraps ? 'Yes' : 'No',
+        f.leftCut ? f.leftCut.enzymes.map(e => e.name).join('/') : (f.uncut ? 'Uncut' : "5' end"),
+        f.rightCut ? f.rightCut.enzymes.map(e => e.name).join('/') : (f.uncut ? 'Uncut' : "3' end"),
+        f.gc.toFixed(1) + '%',
+        '"' + f.features.join('; ').replace(/"/g, '""') + '"'
+      ]);
+      const csv = [header.join(','), ...rows.map(r => r.join(','))].join('\n');
+      copyToClipboard(csv);
+      showToast('Fragment table copied as CSV', 'success');
+    }
+
+    _digestState.selectedFragId = prevSel;
+    _digestState.hoveredFragId = prevHov;
+    _renderDigestMap(digest);
+    _renderVirtualGel(digest);
+  }
+
+  // --- Wire up Restriction Digest events ---
+  $('toolbar-digest')?.addEventListener('click', () => openDigestModal());
+  $('open-digest-btn')?.addEventListener('click', () => openDigestModal());
+  $('digest-close').addEventListener('click', closeDigestModal);
+  digestModal.addEventListener('click', e => {
+    if (e.target === digestModal) closeDigestModal();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && digestModal.classList.contains('open')) {
+      e.preventDefault();
+      if (digestEnzDropdown.classList.contains('open')) {
+        digestEnzDropdown.classList.remove('open');
+      } else if (digestExportMenu.classList.contains('open')) {
+        digestExportMenu.classList.remove('open');
+        digestExportBtn.setAttribute('aria-expanded', 'false');
+      } else {
+        closeDigestModal();
+      }
+    }
+  });
+
+  // Switch to sequence mode button in no-sequence state
+  $('digest-goto-seq').addEventListener('click', () => {
+    closeDigestModal();
+    const seqTabBtn = document.querySelector('#input-tabs button[data-mode="sequence"]');
+    if (seqTabBtn) seqTabBtn.click();
+    const body = $('plasmid-body');
+    if (body && body.classList.contains('collapsed')) {
+      body.classList.remove('collapsed');
+      const h3 = document.querySelector('[data-target="plasmid-body"]');
+      if (h3) h3.classList.remove('collapsed');
+    }
+    $seqInput.focus();
+  });
+  $('digest-import-file')?.addEventListener('click', () => {
+    closeDigestModal();
+    $('import-json-file')?.click();
+  });
+  $('digest-load-builtin-seq')?.addEventListener('click', () => {
+    const builtin = _getMatchingBuiltinSeq($plasmidName.value, parseInt($seqLength.value) || 0);
+    if (!builtin || !builtin.seq) return;
+    pushUndo();
+    inputMode = 'sequence';
+    $seqInput.value = builtin.seq;
+    $seqLength.value = String(builtin.seq.length);
+    $('mode-length').classList.remove('active');
+    $('mode-sequence').classList.add('active');
+    document.querySelectorAll('#input-tabs button').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === 'sequence');
+    });
+    const seqInfoEl = $('seq-info');
+    if (seqInfoEl) { seqInfoEl.textContent = builtin.seq.length + ' bp detected'; seqInfoEl.style.color = ''; }
+    updateGcSectionState();
+    updateReFinderBtn();
+    render();
+    saveAllProjects();
+    _digestScanEnzymes();
+    _renderDigestDropdown();
+    _updateDigestAll(true);
+    showToast(`Loaded ${builtin.label} sequence`, 'success');
+  });
+
+  // Topology toggle
+  $('digest-topo-toggle').querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const circ = btn.dataset.topo === 'circular';
+      if (circ === _digestState.circular) return;
+      _digestState.circular = circ;
+      $('digest-topo-toggle').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      _digestScanEnzymes();
+      _renderDigestDropdown();
+      _updateDigestAll(true);
+    });
+  });
+
+  // Enzyme search & dropdown
+  digestEnzSearch.addEventListener('focus', () => {
+    _renderDigestDropdown();
+    digestEnzDropdown.classList.add('open');
+  });
+  digestEnzSearch.addEventListener('input', () => {
+    _renderDigestDropdown();
+    digestEnzDropdown.classList.add('open');
+  });
+  digestEnzFilter.addEventListener('change', () => {
+    _renderDigestDropdown();
+    digestEnzDropdown.classList.add('open');
+  });
+  digestEnzDropdown.addEventListener('click', e => {
+    const opt = e.target.closest('.digest-enz-opt');
+    if (!opt) return;
+    e.stopPropagation();
+    _toggleDigestEnzyme(opt.dataset.pickEnz);
+  });
+  document.addEventListener('mousedown', e => {
+    if (digestEnzDropdown.classList.contains('open') && !e.target.closest('.digest-enz-picker-wrap')) {
+      digestEnzDropdown.classList.remove('open');
+    }
+    if (digestExportMenu.classList.contains('open') && !e.target.closest('.digest-export-wrap')) {
+      digestExportMenu.classList.remove('open');
+      digestExportBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  // Chips remove
+  digestChips.addEventListener('click', e => {
+    const rm = e.target.closest('.digest-chip-rm');
+    if (!rm) return;
+    _toggleDigestEnzyme(rm.dataset.rmEnz);
+  });
+
+  // Use map RE markers
+  digestFromMarkersBtn.addEventListener('click', () => {
+    const mapEnzs = _digestMapMarkerEnzymes();
+    if (mapEnzs.length === 0) return;
+    _digestState.enzymes = [...mapEnzs];
+    _digestState.selectedFragId = null;
+    _renderDigestDropdown();
+    _updateDigestAll(true);
+  });
+
+  // Clear enzymes
+  digestClearBtn.addEventListener('click', () => {
+    _digestState.enzymes = [];
+    _digestState.selectedFragId = null;
+    _digestState.hoveredFragId = null;
+    _renderDigestDropdown();
+    _updateDigestAll(true);
+  });
+
+  // Add cut sites to main plasmid map
+  digestAddMarkersBtn.addEventListener('click', () => {
+    const digest = _digestState.lastDigest;
+    if (!digest || digest.cuts.length === 0) return;
+    pushUndo();
+    let addedSites = 0;
+    digest.perEnzyme.forEach(({ enzyme, sites }) => {
+      const col = _digestEnzColor(enzyme.name);
+      sites.forEach(pos => {
+        if (markers.some(m => m.name === enzyme.name && m.position === pos)) return;
+        markers.push({
+          name: enzyme.name, position: pos, color: col, ...MARKER_DEFAULTS,
+          outerLabel: true, outerText: enzyme.name,
+          innerLabel: true, innerText: String(pos),
+          enzyme: { seq: enzyme.seq, cut: enzyme.cut, cut3: enzyme.cut3 != null ? enzyme.cut3 : enzyme.seq.length - enzyme.cut }
+        });
+        addedSites++;
+      });
+    });
+    if (addedSites > 0) {
+      renderMarkerList();
+      render();
+      showToast(`Added ${addedSites} cut site marker${addedSites !== 1 ? 's' : ''} to map`, 'success');
+    } else {
+      showToast('All cut sites are already marked on the map', 'info');
+    }
+  });
+
+  // Export menu
+  digestExportBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const isOpen = digestExportMenu.classList.toggle('open');
+    digestExportBtn.setAttribute('aria-expanded', String(isOpen));
+  });
+  digestExportMenu.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-digest-export]');
+    if (!btn) return;
+    digestExportMenu.classList.remove('open');
+    digestExportBtn.setAttribute('aria-expanded', 'false');
+    _handleDigestExport(btn.dataset.digestExport);
+  });
+
+  // Map & Gel display controls
+  digestShowFeatures.addEventListener('change', () => {
+    _digestState.showFeatures = digestShowFeatures.checked;
+    if (_digestState.lastDigest) _renderDigestMap(_digestState.lastDigest);
+  });
+  digestShowFragLabels.addEventListener('change', () => {
+    _digestState.showFragLabels = digestShowFragLabels.checked;
+    if (_digestState.lastDigest) _renderDigestMap(_digestState.lastDigest);
+  });
+  digestAgaroseSel.addEventListener('change', () => {
+    _digestState.agarose = parseFloat(digestAgaroseSel.value) || 1.0;
+    if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+  });
+  digestLadderSel.addEventListener('change', () => {
+    _digestState.ladder = digestLadderSel.value;
+    _refreshCustomLadderSelect();
+    _closeCustomLadderEditor();
+    if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+  });
+
+  // Methylation sensitivity toggles (Dam / Dcm / CpG)
+  const _onMethChange = () => {
+    _digestState.methylation = {
+      dam: !!digestMethDam.checked,
+      dcm: !!digestMethDcm.checked,
+      cpg: !!digestMethCpg.checked
+    };
+    _digestScanEnzymes();
+    _renderDigestDropdown();
+    _updateDigestAll(true);
+  };
+  digestMethDam?.addEventListener('change', _onMethChange);
+  digestMethDcm?.addEventListener('change', _onMethChange);
+  digestMethCpg?.addEventListener('change', _onMethChange);
+
+  // Custom DNA Ladder Editor events
+  digestLadderEditBtn?.addEventListener('click', () => {
+    if (digestLadderEditor.style.display !== 'none') {
+      _closeCustomLadderEditor();
+      return;
+    }
+    const editId = _isCustomLadder(_digestState.ladder) ? _digestState.ladder : null;
+    _openCustomLadderEditor(editId);
+  });
+  digestLadderEditor?.querySelectorAll('.digest-le-starter').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tpl = GEL_LADDERS[btn.dataset.ladderTemplate];
+      if (!tpl) return;
+      if (!digestLeName.value.trim()) {
+        digestLeName.value = btn.dataset.ladderTemplate === '100bp' ? 'Custom 100 bp' : 'Custom 1 kb Plus';
+      }
+      digestLeBands.value = tpl.bands.join(', ');
+      digestLeBright.value = tpl.bright.join(', ');
+      digestLeErr.style.display = 'none';
+    });
+  });
+  digestLeCancel?.addEventListener('click', _closeCustomLadderEditor);
+  digestLeSave?.addEventListener('click', () => {
+    const name = digestLeName.value.trim();
+    if (!name) {
+      digestLeErr.textContent = 'Please enter a ladder name.';
+      digestLeErr.style.display = '';
+      return;
+    }
+    const bands = _parseBandInput(digestLeBands.value);
+    if (!bands || bands.length < 2) {
+      digestLeErr.textContent = 'Enter at least 2 valid band sizes between 20 and 100,000 bp (e.g. 100, 500, 1kb, 3kb).';
+      digestLeErr.style.display = '';
+      return;
+    }
+    if (bands.length > 40) {
+      digestLeErr.textContent = 'Maximum of 40 bands per custom ladder.';
+      digestLeErr.style.display = '';
+      return;
+    }
+    const brightParsed = _parseBandInput(digestLeBright.value);
+    if (brightParsed === null) {
+      digestLeErr.textContent = 'Invalid bright reference band size(s).';
+      digestLeErr.style.display = '';
+      return;
+    }
+    const bright = brightParsed.filter(b => bands.includes(b));
+    let targetId = _editingLadderId;
+    if (targetId) {
+      const existing = _customLadders.find(l => l.id === targetId);
+      if (existing) {
+        existing.name = name.slice(0, 40);
+        existing.bands = bands;
+        existing.bright = bright;
+      } else {
+        targetId = null;
+      }
+    }
+    if (!targetId) {
+      targetId = 'custom_' + Date.now();
+      _customLadders.push({ id: targetId, name: name.slice(0, 40), bands, bright });
+    }
+    _saveCustomLadders();
+    _digestState.ladder = targetId;
+    _refreshCustomLadderSelect();
+    _closeCustomLadderEditor();
+    if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+    showToast(`Saved custom ladder "${name}"`, 'success');
+  });
+  digestLeDelete?.addEventListener('click', () => {
+    if (!_editingLadderId) return;
+    const idx = _customLadders.findIndex(l => l.id === _editingLadderId);
+    if (idx >= 0) {
+      const removed = _customLadders.splice(idx, 1)[0];
+      _saveCustomLadders();
+      _digestState.ladder = '1kb-plus';
+      _refreshCustomLadderSelect();
+      _closeCustomLadderEditor();
+      if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+      showToast(`Deleted custom ladder "${removed.name}"`, 'info');
+    }
+  });
+  digestGelStyleSel.addEventListener('change', () => {
+    _digestState.gelStyle = digestGelStyleSel.value;
+    if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+  });
+  digestShowUncut.addEventListener('change', () => {
+    _digestState.showUncut = digestShowUncut.checked;
+    if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+  });
+  digestShowBandLabels.addEventListener('change', () => {
+    _digestState.showBandLabels = digestShowBandLabels.checked;
+    if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+  });
+  $('digest-lane-toggle').querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _digestState.laneMode = btn.dataset.lanes;
+      $('digest-lane-toggle').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      if (_digestState.lastDigest) _renderVirtualGel(_digestState.lastDigest);
+    });
+  });
+  $('digest-sort-toggle').querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _digestState.sortBy = btn.dataset.sort;
+      $('digest-sort-toggle').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      if (_digestState.lastDigest) _renderDigestTable(_digestState.lastDigest);
+    });
+  });
+
+  // Cross-highlight between Digestion Map, Virtual Gel, and Fragment Table
+  const bindFragInteractions = (container, selector) => {
+    container.addEventListener('mouseover', e => {
+      const el = e.target.closest(selector);
+      const id = el ? parseInt(el.dataset.fragId) : null;
+      _setDigestHighlight(id || null, false);
+    });
+    container.addEventListener('mouseleave', () => _setDigestHighlight(null, false));
+    container.addEventListener('click', e => {
+      const openBtn = e.target.closest('.digest-open-tab');
+      if (openBtn) {
+        e.stopPropagation();
+        const fId = parseInt(openBtn.dataset.openFrag);
+        const f = _digestState.lastDigest?.fragments.find(fr => fr.id === fId);
+        if (f && _digestState.lastDigest) {
+          openFragmentInNewTab(f, _digestState.lastDigest);
+        }
+        return;
+      }
+      const copyBtn = e.target.closest('.digest-copy-seq');
+      if (copyBtn) {
+        e.stopPropagation();
+        const fId = parseInt(copyBtn.dataset.copyFrag);
+        const f = _digestState.lastDigest?.fragments.find(fr => fr.id === fId);
+        if (f && f.seq) {
+          copyToClipboard(f.seq, copyBtn);
+          showToast(`Copied fragment #${f.id} sequence (${f.length.toLocaleString()} bp)`, 'success');
+        }
+        return;
+      }
+      const el = e.target.closest(selector);
+      const id = el ? parseInt(el.dataset.fragId) : null;
+      if (id) _setDigestHighlight(id, true);
+    });
+  };
+  bindFragInteractions(digestMapSvg, '[data-frag-id]');
+  bindFragInteractions(digestGelSvg, '[data-frag-id]');
+  bindFragInteractions(digestFragTbody, 'tr[data-frag-id]');
 
   // --- Feature Style Theme Modal ---
   const styleThemeModal = $('style-theme-modal');
@@ -9246,7 +11353,8 @@
     { title: 'Multi-Track Rings', text: 'Press <kbd>+</kbd> or <kbd>-</kbd> with a feature selected to move it to outer or inner rings. Click a ring on the map to open its style controls.' },
     { title: 'Label Options', text: 'Labels can follow the arc or stay horizontal. Add leader lines (auto or always) to connect offset labels to their features. Set a wrap width to break long names across lines.' },
     { title: 'Map Rotation', text: 'Use the rotation slider in the Plasmid section or press <kbd>R</kbd> to reset. Rotation is saved per project and included in exports.' },
-    { title: 'Restriction Enzyme Finder', text: 'Click "Find Restriction Sites" in the Markers tab to search for enzyme cut sites. Filter by cut count, select enzymes, and they appear as markers on the map.' },
+    { title: 'Restriction Enzyme Finder', text: 'Click "Find Restriction Sites" in the Markers tab to search for enzyme cut sites. Filter by cut count, select enzymes to add as markers, or click <strong>Digest</strong> to simulate a restriction digest.' },
+    { title: 'Restriction Digest & Virtual Gel', text: 'Press <kbd>D</kbd> or click the scissors icon in the toolbar to simulate single or multi-enzyme digests with Dam/Dcm/CpG methylation sensitivity. Inspect the digestion map, virtual gel (with preset or custom ladders), and fragment table, or open any digested fragment in a new tab.' },
     { title: 'GC Content Track', text: 'Enable the GC content plot in the Plasmid section. It shows a sliding-window GC% curve inside the backbone. Adjust window size and amplitude.' },
     { title: 'Export & Share', text: 'Press <kbd>Ctrl</kbd>+<kbd>S</kbd> or click the Export button. Choose SVG, PNG (1\u20134\u00d7), PDF (with optional feature table), GenBank (.gb), or JSON. Use the share button to generate a compressed link to your map.' },
     { title: 'Themes & Feature Styles', text: 'Click the palette icon to switch between 10 color themes. Use the droplet icon to apply feature style presets that set colors and shapes by type.' },

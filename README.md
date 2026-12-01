@@ -15,6 +15,7 @@ A browser-based plasmid map editor for molecular biology. Build, annotate, and e
 - **Export** - SVG, PNG (configurable resolution), PDF, GenBank, JSON
 - **GC content track** - sliding-window GC% plot inside the backbone
 - **Restriction enzyme analysis** - 100 built-in enzymes (Type II + Type IIS) with overhang visualization
+- **Restriction digest map & virtual agarose gel** - simulate single or multi-enzyme digests on circular or linear DNA with Dam/Dcm/CpG methylation sensitivity, color-coded digestion maps, virtual agarose gels (adjustable 0.5%–3.0% agarose, preset & custom DNA ladders including 1 kb Plus and 100 bp, Dark UV & Publication styles, single vs. combined lane comparison, optional uncut control), interactive fragment table with open-fragment-in-new-tab and sequence copy, and SVG/PNG/CSV export
 - **Inline editing** - click any feature to edit name, color, position, label style, borders
 - **Multi-tab workspace** - up to 10 plasmids open simultaneously
 - **Undo/redo** - 50-level undo history
@@ -42,8 +43,8 @@ python3 -m http.server 8080
 
 ```
 app.html           Main application page
-plasmid.js         All application logic (~9100 lines, single IIFE)
-plasmid.css        All styles (~1900 lines)
+plasmid.js         All application logic (~11,700 lines, single IIFE)
+plasmid.css        All styles (~2,500 lines)
 index.html         Landing page
 landing.css        Landing page styles
 sw.js              Service worker for offline/PWA support
@@ -73,11 +74,30 @@ examples/          Example plasmid maps
 
 | Format | Notes |
 |--------|-------|
-| SVG | Vector, transparent background |
-| PNG | Raster, configurable resolution and background |
+| SVG | Vector, transparent background (plasmid map, digestion map, virtual gel, or combined digest figure) |
+| PNG | Raster, configurable resolution and background (plasmid map, virtual gel, or combined digest figure) |
 | PDF | Vector via jsPDF |
 | GenBank | Standard `.gb` with features and sequence |
 | JSON | Full project state, re-importable |
+| CSV | Restriction digest fragment table (copied to clipboard) |
+
+## Restriction Digest & Virtual Gel
+
+When a DNA sequence is loaded (via the built-in `pUC19` / `pET-28a(+)` templates, Sequence mode, file import, or NCBI/AddGene fetch), open the **Restriction Digest & Gel** tool from:
+- The **scissors icon** in the top toolbar (or press **`D`**)
+- The **Restriction Digest & Gel** button in the **Markers** tab (always visible alongside **Find Restriction Sites**)
+- The **Digest** button inside **Find Restriction Sites** after selecting one or more enzymes
+
+If the currently open plasmid only has a length and no sequence, the digest dialog offers one-click shortcuts to switch to Sequence input, import a file, or load the built-in sequence for matching templates (`pUC19`, `pET-28a(+)`).
+
+**Capabilities:**
+- **Enzyme selection** - combine one or more of the 100 built-in Type II and Type IIS enzymes (with search, cut-count filters, or one-click import from existing map RE markers)
+- **Circular & linear topology** - switch between circular and linear digestion calculations, including origin-spanning sites and fragments
+- **Methylation sensitivity** - toggle **Dam** (`G^mATC`), **Dcm** (`C^mCWGG`), and **CpG** (`^mCG`) methylation to completely block sensitive overlapping cut sites (and enable Dam-dependent `DpnI` cleavage), with blocked sites clearly marked on the digestion map
+- **Interactive digestion map** - shows cleaved fragment arcs/bars, color-coded cut sites with collision-avoided labels, blocked methylation indicators, fragment sizes, and optional plasmid feature overlay
+- **Virtual agarose gel** - realistic agarose concentration scaling (0.5%–3.0%), 7 built-in ladders (`1 kb Plus (NEB)`, `100 bp (NEB)`, `GeneRuler 1 kb Plus`, `GeneRuler 100 bp Plus`, `1 kb (NEB)`, `GeneRuler 1 kb`, `λ/HindIII`), **custom DNA ladders** (create, edit, and save custom band sets locally with 1 kb Plus and 100 bp starter templates), Dark UV and Publication (white-background) modes, Combined vs. Compare-lanes view, optional uncut control lane, and mass-weighted band intensities
+- **Linked fragment table & open in new tab** - inspect fragment lengths, percentages, 1-based coordinates, 5′/3′ end enzymes and overhangs, overlapping features, and GC%; open any digested fragment in a **new PlasmidStudio tab** (with remapped feature coordinates and 5′/3′ cut-site markers, where it can be edited or saved/exported via the main Export menu) or copy its DNA sequence / CSV table
+- **Export & map sync** - export the digestion map (SVG), virtual gel (SVG/PNG), or combined publication figure (SVG/PNG), or add the selected cut sites directly to the main plasmid map as markers
 
 ## Coordinates
 

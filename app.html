@@ -204,10 +204,15 @@
           </div>
           <div id="add-marker-error" class="error-msg" style="display:none"></div>
           <button class="btn-primary" id="add-marker-btn">Add Marker</button>
-          <div class="re-divider" id="re-divider" style="display:none"><span>or</span></div>
-          <button class="btn-secondary" id="open-re-finder" style="display:none" title="Search for restriction enzyme cut sites in the sequence">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>Find Restriction Sites
-          </button>
+          <div class="re-divider" id="re-divider"><span>or</span></div>
+          <div class="re-quick-actions" id="re-quick-actions">
+            <button class="btn-secondary" id="open-re-finder" title="Search for restriction enzyme cut sites in the sequence">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>Find Restriction Sites
+            </button>
+            <button class="btn-secondary" id="open-digest-btn" title="Create a restriction digestion map and virtual agarose gel">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>Restriction Digest &amp; Gel
+            </button>
+          </div>
         </div>
       </div>
       <div class="section">
@@ -239,7 +244,10 @@
           <option value="3">≤ 3 cuts</option>
           <option value="6">≤ 6 cuts</option>
         </select>
-        <button class="btn-sm re-add-selected" id="re-add-selected" disabled>Add selected</button>
+        <div class="re-action-btns">
+          <button class="btn-sm re-digest-selected" id="re-digest-selected" disabled title="Open digestion map and virtual gel for selected enzymes">Digest</button>
+          <button class="btn-sm re-add-selected" id="re-add-selected" disabled>Add selected</button>
+        </div>
       </div>
     </div>
     <div class="re-table-wrap">
@@ -328,6 +336,9 @@
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 0 1-14.85 3.36L1 14"/><polyline points="1 20 1 14 7 14"/></svg>
     </button>
     <span class="toolbar-overflow-items">
+    <button class="toolbar-btn" id="toolbar-digest" title="Restriction Digest &amp; Gel (D)" aria-label="Restriction digest and virtual gel">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+    </button>
     <button class="toolbar-btn" id="open-style-themes" title="Feature Styles" aria-label="Feature style themes">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
     </button>
@@ -497,6 +508,7 @@
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>Delete</kbd></span><span class="shortcut-desc">Delete selected</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>+</kbd> / <kbd>-</kbd></span><span class="shortcut-desc">Move feature to outer / inner ring</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>L</kbd></span><span class="shortcut-desc">Toggle circular / linear view</span></div>
+        <div class="info-shortcut"><span class="shortcut-keys"><kbd>D</kbd></span><span class="shortcut-desc">Open restriction digest &amp; gel</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>R</kbd></span><span class="shortcut-desc">Reset map rotation</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>↑</kbd> / <kbd>↓</kbd></span><span class="shortcut-desc">Navigate feature / marker list</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>Tab</kbd></span><span class="shortcut-desc">Switch between features and markers</span></div>
@@ -1033,6 +1045,227 @@
     </div>
   </div>
 </div>
+  <!-- Restriction Digest & Virtual Gel Modal -->
+  <div id="digest-modal" class="modal-overlay digest-modal-overlay" role="dialog" aria-modal="true" aria-label="Restriction Digest and Virtual Gel">
+    <div class="modal-card digest-modal-card">
+      <div class="digest-header">
+        <div class="digest-header-left">
+          <svg class="digest-header-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          <div>
+            <div class="digest-title">Restriction Digest &amp; Gel</div>
+            <div class="digest-subtitle" id="digest-subtitle">pUC19 &middot; 2,686 bp</div>
+          </div>
+        </div>
+        <div class="digest-header-controls">
+          <div class="dir-toggle digest-topo-toggle" id="digest-topo-toggle" role="group" aria-label="DNA topology">
+            <button class="active" data-topo="circular">Circular</button>
+            <button data-topo="linear">Linear</button>
+          </div>
+          <button class="btn-sm btn-secondary" id="digest-add-markers" title="Add cut sites of selected enzymes as markers on the plasmid map" disabled>Add cuts to map</button>
+          <div class="digest-export-wrap">
+            <button class="btn-sm digest-export-trigger" id="digest-export-btn" aria-haspopup="true" aria-expanded="false">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Export
+            </button>
+            <div class="digest-export-menu" id="digest-export-menu" role="menu">
+              <button data-digest-export="combined-svg" role="menuitem">Combined Figure (SVG)</button>
+              <button data-digest-export="combined-png" role="menuitem">Combined Figure (PNG)</button>
+              <hr>
+              <button data-digest-export="map-svg" role="menuitem">Digestion Map (SVG)</button>
+              <button data-digest-export="gel-svg" role="menuitem">Virtual Gel (SVG)</button>
+              <button data-digest-export="gel-png" role="menuitem">Virtual Gel (PNG)</button>
+              <hr>
+              <button data-digest-export="csv" role="menuitem">Copy Fragment Table (CSV)</button>
+            </div>
+          </div>
+          <button id="digest-close" class="digest-close-btn" aria-label="Close">&times;</button>
+        </div>
+      </div>
+
+      <!-- Empty state when plasmid has no DNA sequence -->
+      <div id="digest-no-seq" class="digest-no-seq" style="display:none">
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+        <h3>DNA Sequence Required</h3>
+        <p id="digest-no-seq-desc">Restriction digestion requires a DNA sequence to locate enzyme recognition sites. Paste a sequence in <strong>Sequence</strong> mode or import a GenBank, FASTA, SnapGene, or JSON file.</p>
+        <div class="digest-no-seq-actions">
+          <button class="btn-primary digest-no-seq-btn" id="digest-load-builtin-seq" style="display:none">Load Built-in Sequence</button>
+          <button class="btn-primary digest-no-seq-btn" id="digest-goto-seq">Switch to Sequence Input</button>
+          <button class="btn-secondary digest-no-seq-btn" id="digest-import-file">Import File</button>
+        </div>
+      </div>
+
+      <!-- Main digest workspace -->
+      <div id="digest-content" class="digest-content">
+        <!-- Enzyme Selection Strip -->
+        <div class="digest-enz-bar">
+          <div class="digest-enz-picker-wrap">
+            <div class="digest-enz-input-row">
+              <svg class="digest-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="text" id="digest-enz-search" placeholder="Select restriction enzymes (name or sequence)..." autocomplete="off" spellcheck="false" aria-label="Search restriction enzymes">
+              <select id="digest-enz-filter" aria-label="Filter enzymes by cut count">
+                <option value="cutting">Cutting only</option>
+                <option value="1">Single cutters</option>
+                <option value="2">Double cutters</option>
+                <option value="3">&le; 3 cuts</option>
+                <option value="all">All 100 enzymes</option>
+              </select>
+            </div>
+            <div id="digest-enz-dropdown" class="digest-enz-dropdown" role="listbox" aria-label="Restriction enzymes"></div>
+          </div>
+          <div class="digest-enz-quick">
+            <button class="btn-sm btn-secondary" id="digest-from-markers" title="Select restriction enzymes already marked on the plasmid map" style="display:none">Use map RE</button>
+            <button class="btn-sm btn-secondary" id="digest-clear-enz" disabled>Clear</button>
+          </div>
+        </div>
+
+        <!-- Selected enzyme chips + Methylation sensitivity -->
+        <div class="digest-substrip">
+          <div class="digest-chips" id="digest-chips">
+            <span class="digest-chips-placeholder">Select one or more restriction enzymes above to generate a digestion map and virtual gel.</span>
+          </div>
+          <div class="digest-meth-bar" role="group" aria-label="DNA methylation sensitivity">
+            <span class="digest-meth-label" title="Block cut sites sensitive to DNA methylation (complete block only; DpnI requires Dam)">Methylation:</span>
+            <label class="digest-meth-pill" title="E. coli Dam methylase (G^mATC). Blocks Dam-sensitive sites; required by DpnI."><input type="checkbox" id="digest-meth-dam"><span>Dam</span></label>
+            <label class="digest-meth-pill" title="E. coli Dcm methylase (C^mCWGG). Blocks Dcm-sensitive sites."><input type="checkbox" id="digest-meth-dcm"><span>Dcm</span></label>
+            <label class="digest-meth-pill" title="CpG methylase (^mCG). Blocks CpG-sensitive sites."><input type="checkbox" id="digest-meth-cpg"><span>CpG</span></label>
+            <span class="digest-meth-note" id="digest-meth-note" style="display:none"></span>
+          </div>
+        </div>
+
+        <!-- Main Visual Area: Map + Gel -->
+        <div class="digest-workspace">
+          <!-- Left: Digestion Map -->
+          <div class="digest-pane digest-map-pane">
+            <div class="digest-pane-header">
+              <span class="digest-pane-title">Digestion Map</span>
+              <div class="digest-pane-controls">
+                <label class="digest-check-inline"><input type="checkbox" id="digest-show-features" checked><span>Features</span></label>
+                <label class="digest-check-inline"><input type="checkbox" id="digest-show-frag-labels" checked><span>Fragment sizes</span></label>
+              </div>
+            </div>
+            <div class="digest-svg-stage digest-map-stage">
+              <svg id="digest-map-svg" viewBox="0 0 560 560" role="img" aria-label="Restriction digestion map"></svg>
+            </div>
+            <div class="digest-detail-bar" id="digest-detail-bar">
+              Hover or click a fragment on the map, gel, or table to inspect it.
+            </div>
+          </div>
+
+          <!-- Right: Virtual Agarose Gel -->
+          <div class="digest-pane digest-gel-pane">
+            <div class="digest-pane-header">
+              <span class="digest-pane-title">Virtual Agarose Gel</span>
+              <div class="digest-pane-controls">
+                <select id="digest-agarose" title="Agarose gel percentage" aria-label="Agarose percentage">
+                  <option value="0.5">0.5% gel</option>
+                  <option value="0.7">0.7% gel</option>
+                  <option value="0.8">0.8% gel</option>
+                  <option value="1.0" selected>1.0% gel</option>
+                  <option value="1.2">1.2% gel</option>
+                  <option value="1.5">1.5% gel</option>
+                  <option value="2.0">2.0% gel</option>
+                  <option value="2.5">2.5% gel</option>
+                  <option value="3.0">3.0% gel</option>
+                </select>
+                <div class="digest-ladder-wrap">
+                  <select id="digest-ladder" title="DNA size ladder" aria-label="DNA ladder">
+                    <optgroup label="Preset Ladders">
+                      <option value="1kb-plus" selected>1 kb Plus (NEB)</option>
+                      <option value="100bp">100 bp (NEB)</option>
+                      <option value="generuler-1kb-plus">GeneRuler 1 kb Plus</option>
+                      <option value="generuler-100bp-plus">GeneRuler 100 bp Plus</option>
+                      <option value="1kb">1 kb (NEB)</option>
+                      <option value="generuler-1kb">GeneRuler 1 kb</option>
+                      <option value="lambda-hindiii">&lambda;/HindIII</option>
+                    </optgroup>
+                    <optgroup id="digest-custom-ladders-group" label="Custom Ladders" style="display:none"></optgroup>
+                  </select>
+                  <button class="digest-ladder-btn" id="digest-ladder-edit-btn" title="Create or manage custom DNA ladders" aria-label="Custom DNA ladders">+</button>
+                </div>
+                <select id="digest-gel-style" title="Gel appearance" aria-label="Gel style">
+                  <option value="uv" selected>Dark UV</option>
+                  <option value="pub">Publication</option>
+                </select>
+              </div>
+            </div>
+            <!-- Custom DNA Ladder Editor (inline panel) -->
+            <div class="digest-ladder-editor" id="digest-ladder-editor" style="display:none" role="region" aria-label="Custom DNA ladder editor">
+              <div class="digest-le-head">
+                <span class="digest-le-title" id="digest-le-title">Custom DNA Ladder</span>
+                <div class="digest-le-starters">
+                  <span>Start from:</span>
+                  <button type="button" class="digest-le-starter" data-ladder-template="1kb-plus">1 kb Plus</button>
+                  <button type="button" class="digest-le-starter" data-ladder-template="100bp">100 bp</button>
+                </div>
+              </div>
+              <div class="digest-le-row">
+                <label for="digest-le-name">Name</label>
+                <input type="text" id="digest-le-name" placeholder="e.g. Lab 1 kb Plus" maxlength="40">
+              </div>
+              <div class="digest-le-row">
+                <label for="digest-le-bands">Band sizes (bp, comma or space separated)</label>
+                <input type="text" id="digest-le-bands" placeholder="e.g. 100, 200, 300, 500, 1000, 1500, 3000, 5000, 10000">
+              </div>
+              <div class="digest-le-row">
+                <label for="digest-le-bright">Bright reference bands (bp, optional)</label>
+                <input type="text" id="digest-le-bright" placeholder="e.g. 500, 1000, 3000">
+              </div>
+              <div class="digest-le-err" id="digest-le-err" style="display:none"></div>
+              <div class="digest-le-actions">
+                <button type="button" class="btn-sm btn-secondary digest-le-del" id="digest-le-delete" style="display:none">Delete</button>
+                <div class="digest-le-actions-right">
+                  <button type="button" class="btn-sm btn-secondary" id="digest-le-cancel">Cancel</button>
+                  <button type="button" class="btn-sm digest-le-save" id="digest-le-save">Save Ladder</button>
+                </div>
+              </div>
+            </div>
+            <div class="digest-gel-subbar">
+              <div class="dir-toggle digest-lane-toggle" id="digest-lane-toggle" role="group" aria-label="Gel lane mode">
+                <button class="active" data-lanes="combined">Combined</button>
+                <button data-lanes="compare">Compare lanes</button>
+              </div>
+              <label class="digest-check-inline"><input type="checkbox" id="digest-show-uncut"><span>Uncut lane</span></label>
+              <label class="digest-check-inline"><input type="checkbox" id="digest-show-band-labels" checked><span>Band sizes</span></label>
+            </div>
+            <div class="digest-svg-stage digest-gel-stage" id="digest-gel-stage">
+              <svg id="digest-gel-svg" viewBox="0 0 380 460" role="img" aria-label="Virtual agarose gel electrophoresis"></svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom: Fragment Table -->
+        <div class="digest-table-section">
+          <div class="digest-table-header">
+            <div class="digest-stats" id="digest-stats">No enzymes selected</div>
+            <div class="digest-sort-wrap">
+              <span>Sort:</span>
+              <div class="dir-toggle digest-sort-toggle" id="digest-sort-toggle">
+                <button class="active" data-sort="size">Size</button>
+                <button data-sort="pos">Position</button>
+              </div>
+            </div>
+          </div>
+          <div class="digest-table-wrap">
+            <table class="digest-table" id="digest-frag-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Length</th>
+                  <th>%</th>
+                  <th>Coordinates</th>
+                  <th>5&prime; End</th>
+                  <th>3&prime; End</th>
+                  <th>Features</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="digest-frag-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 <div id="walkthrough-overlay" class="walkthrough-overlay" aria-hidden="true">
   <svg class="walkthrough-mask" width="100%" height="100%">
     <defs>
