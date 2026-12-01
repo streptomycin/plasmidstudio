@@ -8,7 +8,7 @@ A browser-based plasmid map editor for molecular biology. Build, annotate, and e
 
 ## Features
 
-- **Circular & linear views** - toggle between layouts, both fully interactive
+- **Circular, linear & interactive sequence views** - switch between circular map (`L`), linear map, and double-stranded **Sequence View** (`S` / `Ctrl+F`) with inline CDS/6-frame translations, unique restriction sites, primer tracks, drag selection (live bp, GC%, Tm + quick feature/primer/origin actions), and DNA (IUPAC) / 6-frame protein motif search
 - **Multi-track rings** - organize features across inner and outer tracks
 - **Import formats** - GenBank (.gb/.gbk), FASTA (.fa/.fasta), SnapGene (.dna), JSON
 - **NCBI & AddGene fetch** - import by accession number or AddGene ID
@@ -132,18 +132,23 @@ This fork extends upstream PlasmidStudio with SnapGene-inspired molecular biolog
 
 ### Annotated Modifications
 
-1. **Codon Usage, Codon Optimizer & Silent Restriction Site Tool**
+1. **Interactive Sequence View & DNA/Protein Motif Search**
+   - **Sequence View (`S` or toolbar sequence button)** (`app.html`, `plasmid.js`, `plasmid.css`): Virtualized double-stranded DNA view (60/80/100 bp per row) displaying unique restriction sites, bound primers, stacked feature bars, and inline CDS or 6-frame amino acid translations.
+   - **Click/Drag Base Selection**: Live coordinate, length, GC%, SantaLucia Tm, and AA readout with 1-click **+ Feature**, **+ Primer (Fwd/Rev)**, **Set Pos 1**, and **Copy DNA / RevComp / AA**.
+   - **Motif Search (`Ctrl/Cmd+F`)**: Search both strands (including circular origin wrap) with IUPAC ambiguity codes (`R/Y/S/W/K/M/B/D/H/V/N`) or 6-frame translated protein motifs (with `X` wildcard) and jump between highlighted hits.
+
+2. **Codon Usage, Codon Optimizer & Silent Restriction Site Tool (`8efe328`)**
    - **Codon Usage Inspector (`U` or feature right-click → Codon Usage & Optimize…)** (`app.html`, `plasmid.js`, `plasmid.css`): Sharp & Li (1987) CAI, GC/GC3%, rare-codon heatmap with interactive click-to-swap synonymous codons, MW (kDa) & pI, and grouped synonymous usage table across 7 hosts (*E. coli* K-12, *H. sapiens*, CHO, *S. cerevisiae*, *M. musculus*, *D. melanogaster*, *A. thaliana*).
    - **1-Click Codon Optimizer**: Balanced high-CAI or Max-CAI strategies guaranteeing 100% identical protein translation, with optional domestication of internal Type IIS / common restriction sites (`BsaI`, `BsmBI`, `BbsI`, `SapI`, `EcoRI`, `BamHI`, `HindIII`, `XhoI`, `NotI`), homopolymer avoidance, GC window balancing, codon diff preview, and undoable **Apply to Plasmid**.
    - **Silent Restriction Site Editor**: Scans any CDS for existing restriction sites removable silently and new 6+ bp unique restriction sites introducible silently without changing any amino acid, with 1-click undoable apply.
 
-2. **Sequence Tools, Primers & Cloning Studio (`9d700e6` / `v1.1.0`)**
+3. **Sequence Tools, Primers & Cloning Studio (`9d700e6` / `v1.1.0`)**
    - **Whole-Plasmid Origin & Strand Tools** (`app.html`, `plasmid.js`, `plasmid.css`): Added **Reverse Complement Plasmid** and **Set Position 1 (Origin Shift)** controls in the Plasmid panel and feature right-click context menu, keeping sequence, features, markers, primers, and undo history synchronized.
    - **Dedicated Primers Tab & Map Visualization** (`app.html`, `plasmid.js`, `plasmid.css`): Added a 3rd sidebar tab (`Primers`) with SantaLucia (1998) nearest-neighbor Tm, GC%, 3′-anchored auto-binding with 5′ tail detection, directional arrow + 5′ tail flap rendering on circular and linear SVGs, live inline editing, SnapGene `.dna` / GenBank `primer_bind` import & export, and URL share-link persistence.
    - **Cloning Studio — NEB HiFi (Gibson) & Golden Gate** (`app.html`, `plasmid.js`, `plasmid.css`): Added `#cloning-modal` (shortcut `C`) supporting multi-fragment assembly (vector + 1–6 inserts from open tabs or pasted DNA), automatic primer design, user-designed primer testing (in silico PCR + homology/Type IIS ligation verification), interactive assembly preview SVG, copyable TSV primer order table, and **Open Assembled Plasmid in New Tab**.
    - **Landing Page & PWA Cache** (`index.html`, `sw.js`, `README.md`): Updated landing metadata and bumped the Service Worker cache version.
 
-3. **Restriction Digestion Map & Virtual Agarose Gel (`46181b3`)**
+4. **Restriction Digestion Map & Virtual Agarose Gel (`46181b3`)**
    - **Digest & Virtual Gel Engine** (`app.html`, `plasmid.js`, `plasmid.css`): Added `#digest-modal` (shortcut `D`) with circular/linear multi-enzyme digestion, Dam/Dcm/CpG complete methylation blocking (plus Dam-dependent `DpnI`), interactive digestion map, virtual agarose gel (0.5%–3.0% agarose, Dark UV & Publication themes, 7 built-in ladders + custom DNA ladders stored in `localStorage` with 1 kb Plus / 100 bp starters), fragment table with **Open Fragment in New Tab**, and SVG/PNG/CSV export.
    - **Built-in Template Sequences** (`plasmid.js`): Embedded full reference DNA sequences for `pUC19` and `pET-28a(+)` and kept `Find Restriction Sites` and `Restriction Digest & Gel` always accessible in the Markers tab.
 

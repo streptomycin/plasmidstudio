@@ -367,6 +367,9 @@
     <button class="toolbar-btn" id="toolbar-view-toggle" title="Toggle circular / linear view (L)" aria-label="Toggle circular or linear view">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="17" y2="12"/><line x1="3" y1="18" x2="14" y2="18"/></svg>
     </button>
+    <button class="toolbar-btn" id="toolbar-seq-view" title="Sequence View &amp; Motif Search (S / Ctrl+F)" aria-label="Toggle interactive sequence view">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="19" cy="17" r="2.5"/><path d="M21 19l1.5 1.5"/></svg>
+    </button>
     <button class="toolbar-btn" id="toolbar-pan-toggle" title="Toggle zoom & pan mode" aria-label="Toggle zoom and pan">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l-3 3 3 3"/><path d="M9 5l3-3 3 3"/><path d="M15 19l-3 3-3-3"/><path d="M19 9l3 3-3 3"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
     </button>
@@ -560,6 +563,7 @@
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>Enter</kbd></span><span class="shortcut-desc">Select / deselect focused item</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>Space</kbd></span><span class="shortcut-desc">Toggle visibility of focused item</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>U</kbd></span><span class="shortcut-desc">Open Codon Usage &amp; Optimizer</span></div>
+        <div class="info-shortcut"><span class="shortcut-keys"><kbd>S</kbd> / <kbd>Ctrl+F</kbd></span><span class="shortcut-desc">Sequence View &amp; DNA/Protein Search</span></div>
       </div>
       <hr>
       <button id="reset-onboarding" class="info-reset-onboarding">
@@ -575,6 +579,55 @@
   </div>
   <svg id="plasmid-svg" width="900" height="900" viewBox="0 0 900 900" role="img" aria-label="Plasmid map"></svg>
   <svg id="linear-svg" class="linear-svg" style="display:none"></svg>
+  <div id="sequence-view" class="sequence-view" style="display:none" aria-label="Interactive DNA Sequence View">
+    <div id="seq-view-bar" class="seq-view-bar">
+      <div class="seq-search-group">
+        <select id="seq-search-mode" title="Search mode" aria-label="Search mode">
+          <option value="dna">DNA (IUPAC)</option>
+          <option value="protein">Protein (AA)</option>
+        </select>
+        <input type="text" id="seq-search-input" placeholder="Find DNA motif (e.g. GAATTC, NGG) or protein…" spellcheck="false" aria-label="Search sequence">
+        <span id="seq-search-count" class="seq-search-count"></span>
+        <button type="button" class="btn-sm btn-secondary" id="seq-search-prev" title="Previous match">&uarr;</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-search-next" title="Next match">&darr;</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-search-clear" title="Clear search">&times;</button>
+      </div>
+      <div class="seq-opts-group">
+        <label class="codon-chk"><input type="checkbox" id="seq-opt-re" checked> Unique RE</label>
+        <label class="codon-chk"><input type="checkbox" id="seq-opt-primers" checked> Primers</label>
+        <label class="codon-chk"><input type="checkbox" id="seq-opt-feats" checked> Features</label>
+        <select id="seq-opt-trans" title="Amino acid translation">
+          <option value="cds">Trans: CDS</option>
+          <option value="6frame">Trans: 6-Frame</option>
+          <option value="off">Trans: Off</option>
+        </select>
+        <select id="seq-opt-bpr" title="Bases per row">
+          <option value="60">60 bp/row</option>
+          <option value="80" selected>80 bp/row</option>
+          <option value="100">100 bp/row</option>
+        </select>
+        <button type="button" class="btn-sm btn-secondary" id="seq-back-map-btn" title="Back to Map view">Map View</button>
+      </div>
+    </div>
+    <div id="seq-sel-bar" class="seq-sel-bar" style="display:none">
+      <span id="seq-sel-stats" class="seq-sel-stats"></span>
+      <div class="seq-sel-actions">
+        <button type="button" class="btn-sm btn-primary" id="seq-sel-add-feat">+ Feature</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-sel-add-primer">+ Primer (Fwd)</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-sel-add-primer-rev">+ Primer (Rev)</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-sel-set-origin">Set Pos 1</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-sel-copy-dna">Copy DNA</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-sel-copy-rc">Copy RC</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-sel-copy-aa">Copy AA</button>
+        <button type="button" class="btn-sm btn-secondary" id="seq-sel-clear" title="Clear selection">&times;</button>
+      </div>
+    </div>
+    <div id="seq-view-scroll" class="seq-view-scroll">
+      <div id="seq-view-spacer-top"></div>
+      <div id="seq-view-rows" class="seq-view-rows"></div>
+      <div id="seq-view-spacer-bot"></div>
+    </div>
+  </div>
   <div id="center-edit-popover" class="popover-menu">
     <div class="popover-header">
       <span>Center Label</span>

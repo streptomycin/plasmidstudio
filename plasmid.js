@@ -3858,10 +3858,19 @@
     viewMode = mode;
     const mc = $mapContainer;
     const btn = $('toolbar-view-toggle');
+    const seqBtn = $('toolbar-seq-view');
     const linOpts = $('linear-opts');
     const panToggle = $('toolbar-pan-toggle');
     const isPanMode = panToggle && panToggle.classList.contains('toolbar-btn-active');
-    if (mode === 'linear') {
+    mc.classList.toggle('sequence-mode', mode === 'sequence');
+    if (seqBtn) seqBtn.classList.toggle('active', mode === 'sequence');
+
+    if (mode === 'sequence') {
+      mc.classList.remove('linear-mode');
+      btn.classList.remove('active');
+      if (linOpts) linOpts.style.display = 'none';
+      if (typeof _renderSequenceView === 'function') _renderSequenceView(true);
+    } else if (mode === 'linear') {
       mc.classList.add('linear-mode');
       btn.classList.add('active');
       btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/></svg>';
@@ -3889,7 +3898,10 @@
   });
 
   $('toolbar-view-toggle').addEventListener('click', () => {
-    setViewMode(viewMode === 'circular' ? 'linear' : 'circular');
+    setViewMode(viewMode === 'linear' ? 'circular' : 'linear');
+  });
+  $('toolbar-seq-view')?.addEventListener('click', () => {
+    setViewMode(viewMode === 'sequence' ? 'circular' : 'sequence');
   });
 
   // Event delegation on linear SVG - click, hover, tooltip, right-click
@@ -4012,6 +4024,7 @@
     try {
       _circularRender();
       if (viewMode === 'linear') _renderLinear();
+      if (viewMode === 'sequence' && typeof _renderSequenceView === 'function') _renderSequenceView(true);
     } catch (err) {
       console.error('Render error:', err);
       // Throttle error toasts to avoid flooding
@@ -8169,6 +8182,19 @@
       return;
     }
 
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      const anyModalOpen = $('digest-modal')?.classList.contains('open')
+        || $('cloning-modal')?.classList.contains('open')
+        || $('codon-modal')?.classList.contains('open');
+      if (!anyModalOpen && getSequence().length > 0) {
+        e.preventDefault();
+        if (viewMode !== 'sequence') setViewMode('sequence');
+        const inp = $('seq-search-input');
+        if (inp) { inp.focus(); inp.select?.(); }
+        return;
+      }
+    }
+
     // Don't intercept other keys when typing in an input/textarea/select or when digest modal is open
     const tag = e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -8306,7 +8332,13 @@
     }
 
     if (e.key === 'l' || e.key === 'L') {
-      setViewMode(viewMode === 'circular' ? 'linear' : 'circular');
+      setViewMode(viewMode === 'linear' ? 'circular' : 'linear');
+      return;
+    }
+
+    if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      setViewMode(viewMode === 'sequence' ? 'circular' : 'sequence');
       return;
     }
 
@@ -14100,6 +14132,570 @@
     if (!btn) return;
     const item = _codonState.lastSilentData?.introducible?.[parseInt(btn.dataset.idx)];
     if (item) _applyCdsToTarget(item.newCds, `Silently introduced ${item.enzyme} site at ${item.aa}${item.aaPos}`);
+  });
+
+  // =========================================================================
+  // --- Interactive Sequence View & DNA/Protein Motif Search ---
+  // =========================================================================
+  const $seqViewScroll = $('seq-view-scroll');
+  const $seqViewRows = $('seq-view-rows');
+  const $seqSpacerTop = $('seq-view-spacer-top');
+  const $seqSpacerBot = $('seq-view-spacer-bot');
+  const $seqSearchMode = $('seq-search-mode');
+  const $seqSearchInput = $('seq-search-input');
+  const $seqSearchCount = $('seq-search-count');
+  const $seqSelBar = $('seq-sel-bar');
+  const $seqSelStats = $('seq-sel-stats');
+
+  const _seqViewState = {
+    bpPerRow: 80,
+    showRe: true,
+    showPrimers: true,
+    showFeats: true,
+    transMode: 'cds', // 'cds' | '6frame' | 'off'
+    selAnchor: -1,    // 1-based inclusive
+    selStart: -1,
+    selEnd: -1,
+    dragging: false,
+    searchQuery: '',
+    searchMode: 'dna',
+    matches: [],      // [{ start (1-based), end (1-based), strand, label }]
+    activeMatchIdx: -1,
+    _cachedSeq: '',
+    _cachedUniqueRe: [],
+    _cachedPrimers: [],
+    _cachedCdsMaps: null,
+    _lastRenderRange: ''
+  };
+
+  function searchSequenceMotif(query, mode, seq, circular) {
+    const s = (seq || '').toUpperCase().replace(/[^ATCGURYSWKMBDHVN]/g, '');
+    const n = s.length;
+    if (!n || !query || !query.trim()) return [];
+    const isCirc = circular !== false;
+    const results = [];
+    const seen = new Set();
+
+    if (mode === 'protein') {
+      const q = query.toUpperCase().replace(/[^ACDEFGHIKLMNPQRSTVWYX*]/g, '');
+      if (q.length < 2) return [];
+      const qLen = q.length;
+      const qRe = new RegExp(q.replace(/\*/g, '\\*').replace(/X/g, '.'), 'g');
+      const wrapNt = isCirc ? Math.min(n - 1, qLen * 3) : 0;
+
+      // Forward frames (+1, +2, +3)
+      const fwdSrc = s + (wrapNt > 0 ? s.slice(0, wrapNt) : '');
+      for (let f = 0; f < 3; f++) {
+        let aa = '';
+        for (let i = f; i + 2 < fwdSrc.length; i += 3) {
+          aa += CODON_TABLE[fwdSrc.slice(i, i + 3)] || '?';
+        }
+        let m;
+        qRe.lastIndex = 0;
+        while ((m = qRe.exec(aa)) !== null) {
+          const ntStart0 = f + m.index * 3;
+          if (ntStart0 >= n) break;
+          const start1 = (ntStart0 % n) + 1;
+          const end1 = ((ntStart0 + qLen * 3 - 1) % n) + 1;
+          const key = `+:${start1}:${end1}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            results.push({ start: start1, end: end1, strand: 1, frame: `+${f + 1}`, wraps: start1 > end1 });
+          }
+          qRe.lastIndex = m.index + 1;
+        }
+      }
+
+      // Reverse frames (-1, -2, -3)
+      const rcFull = revComp(s);
+      const revSrc = rcFull + (wrapNt > 0 ? rcFull.slice(0, wrapNt) : '');
+      for (let f = 0; f < 3; f++) {
+        let aa = '';
+        for (let i = f; i + 2 < revSrc.length; i += 3) {
+          aa += CODON_TABLE[revSrc.slice(i, i + 3)] || '?';
+        }
+        let m;
+        qRe.lastIndex = 0;
+        while ((m = qRe.exec(aa)) !== null) {
+          const rcStart0 = f + m.index * 3;
+          if (rcStart0 >= n) break;
+          const rcEnd0 = rcStart0 + qLen * 3 - 1;
+          // Map rc coordinates back to top-strand 1-based [start1..end1]
+          const topEnd1 = ((n - 1 - (rcStart0 % n) + n) % n) + 1;
+          const topStart1 = ((n - 1 - (rcEnd0 % n) + n) % n) + 1;
+          const key = `-:${topStart1}:${topEnd1}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            results.push({ start: topStart1, end: topEnd1, strand: -1, frame: `-${f + 1}`, wraps: topStart1 > topEnd1 });
+          }
+          qRe.lastIndex = m.index + 1;
+        }
+      }
+      return results.sort((a, b) => a.start - b.start);
+    }
+
+    // DNA (IUPAC) mode on both strands
+    const q = query.toUpperCase().replace(/[^ATCGURYSWKMBDHVN]/g, '').replace(/U/g, 'T');
+    if (q.length < 2) return [];
+    const wrapNt = isCirc ? Math.min(n - 1, q.length - 1) : 0;
+    const extSeq = s + (wrapNt > 0 ? s.slice(0, wrapNt) : '');
+    const pats = [{ pat: q, strand: 1 }];
+    const rcQ = revComp(q);
+    if (rcQ !== q) pats.push({ pat: rcQ, strand: -1 });
+
+    for (const { pat, strand } of pats) {
+      for (let i = 0; i < n; i++) {
+        if (!isCirc && i + pat.length > n) break;
+        if (_enzymeMatchesAt(extSeq, i, pat)) {
+          const start1 = i + 1;
+          const end1 = ((i + pat.length - 1) % n) + 1;
+          const key = `${strand}:${start1}:${end1}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            results.push({ start: start1, end: end1, strand, wraps: start1 > end1 });
+          }
+        }
+      }
+    }
+    return results.sort((a, b) => a.start - b.start);
+  }
+
+  function _prepareSeqViewCaches(seq) {
+    const n = seq.length;
+    // Unique RE cutters + user RE markers
+    const reHits = [];
+    const seenRe = new Set();
+    RE_ENZYMES.forEach(e => {
+      if (e.seq.length < 6) return;
+      const sites = findCutSites(e, seq, true);
+      if (sites.length === 1) {
+        const key = `${e.name}:${sites[0]}`;
+        if (!seenRe.has(key)) { seenRe.add(key); reHits.push({ name: e.name, pos: sites[0], seq: e.seq }); }
+      }
+    });
+    markers.forEach(m => {
+      if (m.visible === false) return;
+      const key = `${m.name}:${m.position}`;
+      if (!seenRe.has(key)) { seenRe.add(key); reHits.push({ name: m.name, pos: m.position, color: m.color }); }
+    });
+    reHits.sort((a, b) => a.pos - b.pos);
+    _seqViewState._cachedUniqueRe = reHits;
+
+    // Bound primers
+    const pHits = [];
+    if (showPrimersOnMap && primers.length > 0) {
+      primers.forEach((p, pIdx) => {
+        if (p.visible === false || !p.seq) return;
+        findPrimerBindings(p.seq, seq, true, 12).forEach(b => {
+          pHits.push({ pIdx, name: p.name, color: p.color || '#7c3aed', bind: b });
+        });
+      });
+    }
+    _seqViewState._cachedPrimers = pHits;
+
+    // Precompute CDS amino-acid positions (1-based center bp -> { aa, color, strand })
+    const cdsFwd = new Map();
+    const cdsRev = new Map();
+    features.forEach(f => {
+      if (f.visible === false || (f.type !== 'gene' && f.type !== 'resistance')) return;
+      const raw = f.end >= f.start ? seq.slice(f.start - 1, f.end) : seq.slice(f.start - 1) + seq.slice(0, f.end);
+      const isRev = f.direction === -1;
+      const coding = isRev ? revComp(raw) : raw;
+      const nCod = Math.floor(coding.length / 3);
+      for (let c = 0; c < nCod; c++) {
+        const aa = CODON_TABLE[coding.slice(c * 3, c * 3 + 3)] || '?';
+        const offset = isRev ? (raw.length - 1 - (c * 3 + 1)) : (c * 3 + 1);
+        const bp1 = ((f.start - 1 + offset) % n + n) % n + 1;
+        if (isRev) cdsRev.set(bp1, { aa, color: f.color || '#db2777' });
+        else cdsFwd.set(bp1, { aa, color: f.color || '#16a34a' });
+      }
+    });
+    _seqViewState._cachedCdsMaps = { fwd: cdsFwd, rev: cdsRev };
+    _seqViewState._cachedSeq = seq;
+  }
+
+  function _updateSeqSelectionBar() {
+    const seq = getSequence().toUpperCase();
+    const { selStart, selEnd } = _seqViewState;
+    if (!seq.length || selStart < 1 || selEnd < 1) {
+      if ($seqSelBar) $seqSelBar.style.display = 'none';
+      return;
+    }
+    const a = Math.min(selStart, selEnd);
+    const b = Math.max(selStart, selEnd);
+    const sub = seq.slice(a - 1, b);
+    const gc = calcGcPct(sub);
+    const tm = sub.length >= 6 && sub.length <= 120 ? ` · Tm ${calcPrimerTm(sub).toFixed(1)}°C` : '';
+    const aaInfo = sub.length >= 3 ? ` · ${Math.floor(sub.length / 3)} aa` : '';
+    $seqSelStats.textContent = `${a.toLocaleString()}..${b.toLocaleString()} (${sub.length.toLocaleString()} bp) · GC ${gc.toFixed(1)}%${tm}${aaInfo}`;
+    $seqSelBar.style.display = 'flex';
+  }
+
+  function _buildSeqRowHtml(rowStart0, rowEnd0, seq, compSeq, matchPosSet, activePosSet) {
+    const rowLen = rowEnd0 - rowStart0;
+    const rowStart1 = rowStart0 + 1;
+    const rowEnd1 = rowEnd0;
+    const { selStart, selEnd, showRe, showPrimers, showFeats, transMode } = _seqViewState;
+    const hasSel = selStart >= 1 && selEnd >= 1;
+    const sLo = hasSel ? Math.min(selStart, selEnd) : -1;
+    const sHi = hasSel ? Math.max(selStart, selEnd) : -1;
+
+    let html = `<div class="seq-row-block" data-row-start="${rowStart1}">`;
+
+    // 1. Restriction enzyme track
+    if (showRe) {
+      const rowRes = _seqViewState._cachedUniqueRe.filter(r => r.pos >= rowStart1 && r.pos <= rowEnd1);
+      if (rowRes.length > 0) {
+        html += '<div class="seq-track-layer">';
+        let lastCol = -99;
+        rowRes.forEach(r => {
+          const col = r.pos - rowStart1;
+          if (col - lastCol < 7) return; // avoid overlapping enzyme labels on same row
+          lastCol = col;
+          html += `<span class="seq-re-tag" style="left:${col}ch" title="${escHtml(r.name)} (${r.pos} bp)">${escHtml(r.name)}</span>`;
+        });
+        html += '</div>';
+      }
+    }
+
+    // 2. Primer track
+    if (showPrimers && _seqViewState._cachedPrimers.length > 0) {
+      const rowPrimers = _seqViewState._cachedPrimers.filter(p => {
+        const b = p.bind;
+        if (!b.wraps) return b.end >= rowStart1 && b.start <= rowEnd1;
+        return rowEnd1 >= b.start || rowStart1 <= b.end;
+      });
+      if (rowPrimers.length > 0) {
+        html += '<div class="seq-track-layer">';
+        rowPrimers.forEach(p => {
+          const b = p.bind;
+          let segS = b.wraps ? (rowStart1 <= b.end ? rowStart1 : Math.max(rowStart1, b.start)) : Math.max(rowStart1, b.start);
+          let segE = b.wraps ? (rowStart1 <= b.end ? Math.min(rowEnd1, b.end) : rowEnd1) : Math.min(rowEnd1, b.end);
+          if (segE < segS) return;
+          const col = segS - rowStart1;
+          const span = Math.max(3, segE - segS + 1);
+          const arrow = b.strand === 1 ? '\u25b8' : '\u25c2';
+          const tail = b.tailLen > 0 ? ` (+${b.tailLen})` : '';
+          html += `<span class="seq-primer-bar" data-pidx="${p.pIdx}" style="left:${col}ch;width:${span}ch;background:${p.color}" title="${escHtml(p.name)} (${b.annealTm.toFixed(1)}°C${tail})">${arrow} ${escHtml(p.name)}${tail}</span>`;
+        });
+        html += '</div>';
+      }
+    }
+
+    // 3. Top strand (5'->3')
+    let topBases = '';
+    let botBases = '';
+    for (let i = rowStart0; i < rowEnd0; i++) {
+      const bp1 = i + 1;
+      let cls = 'seq-b';
+      if (i > rowStart0 && (i - rowStart0) % 10 === 0) cls += ' g10';
+      if (activePosSet.has(bp1)) cls += ' hit-active';
+      else if (matchPosSet.has(bp1)) cls += ' hit';
+      if (hasSel && bp1 >= sLo && bp1 <= sHi) cls += ' sel';
+      topBases += `<span class="${cls}" data-bp="${bp1}">${seq[i]}</span>`;
+      botBases += `<span class="${cls}" data-bp="${bp1}">${compSeq[i]}</span>`;
+    }
+    html += `<div class="seq-strand-line seq-strand-top"><span class="seq-coord">${rowStart1}</span><span class="seq-bases">${topBases}</span><span class="seq-coord-r">${rowEnd1}</span></div>`;
+    html += `<div class="seq-strand-line seq-strand-bot"><span class="seq-coord"></span><span class="seq-bases">${botBases}</span></div>`;
+
+    // 4. Translation layer
+    if (transMode === 'cds' && _seqViewState._cachedCdsMaps) {
+      const { fwd, rev } = _seqViewState._cachedCdsMaps;
+      let hasFwd = false, hasRev = false;
+      let fLine = '', rLine = '';
+      for (let bp1 = rowStart1; bp1 <= rowEnd1; bp1++) {
+        const fc = fwd.get(bp1);
+        if (fc) { hasFwd = true; fLine += `<span style="color:${fc.color};font-weight:700">${fc.aa}</span>`; }
+        else fLine += ' ';
+        const rc = rev.get(bp1);
+        if (rc) { hasRev = true; rLine += `<span style="color:${rc.color};font-weight:700">${rc.aa}</span>`; }
+        else rLine += ' ';
+      }
+      if (hasFwd) html += `<div class="seq-trans-line"><span class="seq-coord">AA +</span><span class="seq-trans-chars">${fLine}</span></div>`;
+      if (hasRev) html += `<div class="seq-trans-line"><span class="seq-coord">AA &minus;</span><span class="seq-trans-chars">${rLine}</span></div>`;
+    } else if (transMode === '6frame') {
+      const n = seq.length;
+      for (let f = 0; f < 3; f++) {
+        let line = '';
+        for (let i = rowStart0; i < rowEnd0; i++) {
+          if ((i - f) >= 0 && (i - f) % 3 === 1 && i + 1 < n) {
+            line += CODON_TABLE[seq.slice(i - 1, i + 2)] || ' ';
+          } else line += ' ';
+        }
+        html += `<div class="seq-trans-line"><span class="seq-coord">+${f + 1}</span><span class="seq-trans-chars">${line}</span></div>`;
+      }
+    }
+
+    // 5. Feature bars
+    if (showFeats) {
+      const rowFeats = [];
+      features.forEach((f, fIdx) => {
+        if (f.visible === false) return;
+        const wraps = f.start > f.end;
+        if (!wraps) {
+          if (f.end >= rowStart1 && f.start <= rowEnd1) {
+            rowFeats.push({ f, fIdx, s: Math.max(rowStart1, f.start), e: Math.min(rowEnd1, f.end) });
+          }
+        } else {
+          if (rowEnd1 >= f.start) rowFeats.push({ f, fIdx, s: Math.max(rowStart1, f.start), e: rowEnd1 });
+          if (rowStart1 <= f.end) rowFeats.push({ f, fIdx, s: rowStart1, e: Math.min(rowEnd1, f.end) });
+        }
+      });
+      if (rowFeats.length > 0) {
+        // Assign non-overlapping lanes
+        const laneEnds = [];
+        rowFeats.forEach(rf => {
+          let lane = laneEnds.findIndex(end => end < rf.s);
+          if (lane < 0) { lane = laneEnds.length; laneEnds.push(rf.e); }
+          else laneEnds[lane] = rf.e;
+          rf.lane = lane;
+        });
+        const h = laneEnds.length * 18;
+        html += `<div class="seq-feat-layer" style="height:${h}px">`;
+        rowFeats.forEach(rf => {
+          const col = rf.s - rowStart1;
+          const span = Math.max(1, rf.e - rf.s + 1);
+          const dir = rf.f.direction === 1 ? ' \u2192' : rf.f.direction === -1 ? ' \u2190' : '';
+          html += `<div class="seq-feat-bar" data-fidx="${rf.fIdx}" style="left:${col}ch;width:${span}ch;top:${rf.lane * 18}px;background:${rf.f.color || '#6366f1'}" title="${escHtml(rf.f.name)} (${rf.f.start}..${rf.f.end})">${escHtml(rf.f.name)}${dir}</div>`;
+        });
+        html += '</div>';
+      }
+    }
+
+    html += '</div>';
+    return html;
+  }
+
+  function _renderSequenceView(forceRebuildCaches) {
+    if (!$seqViewRows || viewMode !== 'sequence') return;
+    const seq = getSequence().toUpperCase();
+    if (!seq.length) {
+      $seqSpacerTop.style.height = '0px';
+      $seqSpacerBot.style.height = '0px';
+      $seqViewRows.innerHTML = '<div class="seq-empty-msg"><strong>No DNA sequence loaded.</strong><br>Switch to <em>Sequence</em> mode in the sidebar, paste a sequence, or import a <code>.gb</code> / <code>.fasta</code> / <code>.dna</code> file to inspect bases, translations, and search motifs.</div>';
+      if ($seqSelBar) $seqSelBar.style.display = 'none';
+      return;
+    }
+
+    if (forceRebuildCaches || _seqViewState._cachedSeq !== seq) {
+      _prepareSeqViewCaches(seq);
+      if (_seqViewState.searchQuery) {
+        _seqViewState.matches = searchSequenceMotif(_seqViewState.searchQuery, _seqViewState.searchMode, seq, true);
+        if (_seqViewState.activeMatchIdx >= _seqViewState.matches.length) {
+          _seqViewState.activeMatchIdx = _seqViewState.matches.length > 0 ? 0 : -1;
+        }
+      }
+    }
+
+    const compSeq = complement(seq);
+    const bpr = _seqViewState.bpPerRow || 80;
+    const totalRows = Math.ceil(seq.length / bpr);
+    const estRowH = 128;
+
+    // Virtualize when plasmid is long (> 60 rows / ~4.8 kb) and viewport height is known
+    const vpH = $seqViewScroll?.clientHeight || 0;
+    let firstRow = 0, lastRow = totalRows - 1;
+    if (totalRows > 60 && vpH > 100) {
+      const scrollTop = $seqViewScroll.scrollTop || 0;
+      firstRow = Math.max(0, Math.floor(scrollTop / estRowH) - 6);
+      lastRow = Math.min(totalRows - 1, Math.ceil((scrollTop + vpH) / estRowH) + 6);
+    }
+
+    // Build sets of highlighted match positions for the visible window
+    const matchPosSet = new Set();
+    const activePosSet = new Set();
+    const visStart1 = firstRow * bpr + 1;
+    const visEnd1 = Math.min(seq.length, (lastRow + 1) * bpr);
+    const addMatchRange = (m, targetSet) => {
+      if (!m.wraps) {
+        if (m.end < visStart1 || m.start > visEnd1) return;
+        for (let p = Math.max(visStart1, m.start); p <= Math.min(visEnd1, m.end); p++) targetSet.add(p);
+      } else {
+        for (let p = Math.max(visStart1, m.start); p <= Math.min(visEnd1, seq.length); p++) targetSet.add(p);
+        for (let p = Math.max(visStart1, 1); p <= Math.min(visEnd1, m.end); p++) targetSet.add(p);
+      }
+    };
+    _seqViewState.matches.forEach((m, idx) => {
+      addMatchRange(m, idx === _seqViewState.activeMatchIdx ? activePosSet : matchPosSet);
+    });
+
+    $seqSpacerTop.style.height = (firstRow * estRowH) + 'px';
+    $seqSpacerBot.style.height = (Math.max(0, totalRows - 1 - lastRow) * estRowH) + 'px';
+
+    let html = '';
+    for (let r = firstRow; r <= lastRow; r++) {
+      const rs0 = r * bpr;
+      const re0 = Math.min(seq.length, rs0 + bpr);
+      html += _buildSeqRowHtml(rs0, re0, seq, compSeq, matchPosSet, activePosSet);
+    }
+    $seqViewRows.innerHTML = html;
+    _updateSeqSelectionBar();
+  }
+
+  function _runSeqSearch(jumpToFirst) {
+    const seq = getSequence().toUpperCase();
+    _seqViewState.searchQuery = ($seqSearchInput?.value || '').trim();
+    _seqViewState.searchMode = $seqSearchMode?.value || 'dna';
+    if (!_seqViewState.searchQuery || !seq.length) {
+      _seqViewState.matches = [];
+      _seqViewState.activeMatchIdx = -1;
+      if ($seqSearchCount) $seqSearchCount.textContent = '';
+      _renderSequenceView(false);
+      return;
+    }
+    _seqViewState.matches = searchSequenceMotif(_seqViewState.searchQuery, _seqViewState.searchMode, seq, true);
+    _seqViewState.activeMatchIdx = _seqViewState.matches.length > 0 ? 0 : -1;
+    if ($seqSearchCount) {
+      $seqSearchCount.textContent = _seqViewState.matches.length > 0
+        ? `1 / ${_seqViewState.matches.length}`
+        : '0 hits';
+    }
+    _renderSequenceView(false);
+    if (jumpToFirst && _seqViewState.activeMatchIdx >= 0) _scrollToSeqMatch(0);
+  }
+
+  function _scrollToSeqMatch(idx) {
+    const m = _seqViewState.matches[idx];
+    if (!m || !$seqViewScroll) return;
+    _seqViewState.activeMatchIdx = idx;
+    if ($seqSearchCount) $seqSearchCount.textContent = `${idx + 1} / ${_seqViewState.matches.length}`;
+    const bpr = _seqViewState.bpPerRow || 80;
+    const row = Math.floor((m.start - 1) / bpr);
+    $seqViewScroll.scrollTop = Math.max(0, row * 128 - 80);
+    _renderSequenceView(false);
+  }
+
+  // Wire Sequence View controls & drag selection
+  $seqViewScroll?.addEventListener('scroll', () => {
+    if (viewMode === 'sequence') _renderSequenceView(false);
+  });
+  $seqSearchInput?.addEventListener('input', () => _runSeqSearch(true));
+  $seqSearchInput?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (_seqViewState.matches.length > 0) {
+        const next = e.shiftKey
+          ? (_seqViewState.activeMatchIdx - 1 + _seqViewState.matches.length) % _seqViewState.matches.length
+          : (_seqViewState.activeMatchIdx + 1) % _seqViewState.matches.length;
+        _scrollToSeqMatch(next);
+      }
+    } else if (e.key === 'Escape') {
+      $seqSearchInput.value = '';
+      _runSeqSearch(false);
+      $seqSearchInput.blur();
+    }
+  });
+  $seqSearchMode?.addEventListener('change', () => _runSeqSearch(true));
+  $('seq-search-next')?.addEventListener('click', () => {
+    if (_seqViewState.matches.length > 0) _scrollToSeqMatch((_seqViewState.activeMatchIdx + 1) % _seqViewState.matches.length);
+  });
+  $('seq-search-prev')?.addEventListener('click', () => {
+    if (_seqViewState.matches.length > 0) _scrollToSeqMatch((_seqViewState.activeMatchIdx - 1 + _seqViewState.matches.length) % _seqViewState.matches.length);
+  });
+  $('seq-search-clear')?.addEventListener('click', () => {
+    if ($seqSearchInput) $seqSearchInput.value = '';
+    _runSeqSearch(false);
+  });
+
+  $('seq-opt-re')?.addEventListener('change', e => { _seqViewState.showRe = !!e.target.checked; _renderSequenceView(false); });
+  $('seq-opt-primers')?.addEventListener('change', e => { _seqViewState.showPrimers = !!e.target.checked; _renderSequenceView(false); });
+  $('seq-opt-feats')?.addEventListener('change', e => { _seqViewState.showFeats = !!e.target.checked; _renderSequenceView(false); });
+  $('seq-opt-trans')?.addEventListener('change', e => { _seqViewState.transMode = e.target.value; _renderSequenceView(false); });
+  $('seq-opt-bpr')?.addEventListener('change', e => { _seqViewState.bpPerRow = parseInt(e.target.value) || 80; _renderSequenceView(false); });
+  $('seq-back-map-btn')?.addEventListener('click', () => setViewMode('circular'));
+
+  // Interactive click & drag selection on bases, plus click feature/primer bars
+  $seqViewRows?.addEventListener('mousedown', e => {
+    const featBar = e.target.closest('.seq-feat-bar');
+    if (featBar) { selectFeature(parseInt(featBar.dataset.fidx)); return; }
+    const pBar = e.target.closest('.seq-primer-bar');
+    if (pBar) { selectPrimer(parseInt(pBar.dataset.pidx)); return; }
+    const bEl = e.target.closest('.seq-b');
+    if (!bEl) return;
+    const bp = parseInt(bEl.dataset.bp);
+    if (!bp) return;
+    if (e.shiftKey && _seqViewState.selAnchor >= 1) {
+      _seqViewState.selStart = Math.min(_seqViewState.selAnchor, bp);
+      _seqViewState.selEnd = Math.max(_seqViewState.selAnchor, bp);
+    } else {
+      _seqViewState.selAnchor = bp;
+      _seqViewState.selStart = bp;
+      _seqViewState.selEnd = bp;
+      _seqViewState.dragging = true;
+    }
+    _renderSequenceView(false);
+  });
+  $seqViewRows?.addEventListener('mouseover', e => {
+    if (!_seqViewState.dragging) return;
+    const bEl = e.target.closest('.seq-b');
+    if (!bEl) return;
+    const bp = parseInt(bEl.dataset.bp);
+    if (!bp) return;
+    _seqViewState.selStart = Math.min(_seqViewState.selAnchor, bp);
+    _seqViewState.selEnd = Math.max(_seqViewState.selAnchor, bp);
+    _renderSequenceView(false);
+  });
+  document.addEventListener('mouseup', () => { _seqViewState.dragging = false; });
+
+  // Selection quick actions
+  const _getSelectedSeqSlice = () => {
+    const seq = getSequence().toUpperCase();
+    const { selStart, selEnd } = _seqViewState;
+    if (!seq.length || selStart < 1 || selEnd < 1) return null;
+    const a = Math.min(selStart, selEnd), b = Math.max(selStart, selEnd);
+    return { start: a, end: b, dna: seq.slice(a - 1, b) };
+  };
+  $('seq-sel-add-feat')?.addEventListener('click', () => {
+    const s = _getSelectedSeqSlice();
+    if (!s) return;
+    switchTab('features-tab');
+    const addH3 = document.querySelector('h3[data-target="add-feature-body"]');
+    const addBody = $('add-feature-body');
+    if (addH3 && addBody && addH3.classList.contains('collapsed')) {
+      addH3.classList.remove('collapsed'); addBody.classList.remove('collapsed');
+      addH3.setAttribute('aria-expanded', 'true');
+    }
+    $('f-start').value = s.start;
+    $('f-end').value = s.end;
+    $('f-name').focus();
+    showToast(`Pre-filled feature coordinates ${s.start}..${s.end}`, 'info');
+  });
+  $('seq-sel-add-primer')?.addEventListener('click', () => {
+    const s = _getSelectedSeqSlice();
+    if (!s) return;
+    switchTab('primers-tab');
+    if ($pSeq) { $pSeq.value = s.dna; _updatePrimerInputPreview(); }
+    if ($pName) { $pName.value = `Fwd_${s.start}`; $pName.focus(); }
+    showToast(`Pre-filled forward primer (${s.dna.length} nt)`, 'info');
+  });
+  $('seq-sel-add-primer-rev')?.addEventListener('click', () => {
+    const s = _getSelectedSeqSlice();
+    if (!s) return;
+    switchTab('primers-tab');
+    const rc = revComp(s.dna);
+    if ($pSeq) { $pSeq.value = rc; _updatePrimerInputPreview(); }
+    if ($pName) { $pName.value = `Rev_${s.end}`; $pName.focus(); }
+    showToast(`Pre-filled reverse primer (${rc.length} nt)`, 'info');
+  });
+  $('seq-sel-set-origin')?.addEventListener('click', () => {
+    const s = _getSelectedSeqSlice();
+    if (s) setPlasmidOrigin(s.start);
+  });
+  $('seq-sel-copy-dna')?.addEventListener('click', e => {
+    const s = _getSelectedSeqSlice();
+    if (s) { copyToClipboard(s.dna, e.target); showToast(`Copied ${s.dna.length} bp DNA`, 'success'); }
+  });
+  $('seq-sel-copy-rc')?.addEventListener('click', e => {
+    const s = _getSelectedSeqSlice();
+    if (s) { copyToClipboard(revComp(s.dna), e.target); showToast(`Copied ${s.dna.length} bp RevComp`, 'success'); }
+  });
+  $('seq-sel-copy-aa')?.addEventListener('click', e => {
+    const s = _getSelectedSeqSlice();
+    if (s) { const aa = translateDNA(s.dna); copyToClipboard(aa, e.target); showToast(`Copied ${aa.length} aa translation`, 'success'); }
+  });
+  $('seq-sel-clear')?.addEventListener('click', () => {
+    _seqViewState.selAnchor = -1; _seqViewState.selStart = -1; _seqViewState.selEnd = -1;
+    _renderSequenceView(false);
   });
 
   // --- Feature Style Theme Modal ---
