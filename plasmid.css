@@ -520,9 +520,10 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn-danger { background: var(--danger-bg); color: var(--danger); padding: 4px 10px; font-size: 11px; border: 1px solid var(--danger-border); }
 .item-list .btn-danger { padding: 2px 4px; font-size: 9px; border-radius: 4px; line-height: 1; }
 .btn-danger:hover { background: var(--danger-border); border-color: var(--danger); }
-.btn-sm { padding: 6px 12px; font-size: 12px; }
+.btn-sm { padding: 6px 12px; font-size: 12px; width: auto; white-space: nowrap; flex-shrink: 0; }
 .list-actions { display: flex; gap: 6px; padding: 4px 0; }
-.list-actions .btn-sm { flex: 1; }
+.list-actions .btn-sm { flex: 1; min-width: 0; }
+#re-quick-presets .btn-sm { padding: 5px 6px; font-size: 11px; }
 
 /* === Input Mode Tabs === */
 .input-tabs { display: flex; margin-bottom: 12px; background: var(--bg-hover); border-radius: 8px; padding: 3px; }
@@ -686,7 +687,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Toolbar */
 /* === Tabs (inline in toolbar) === */
-#tab-list { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; overflow-y: hidden; max-width: 50vw; scroll-behavior: smooth; scrollbar-width: none; }
+#tab-list { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 48px; overflow-x: auto; overflow-y: hidden; scroll-behavior: smooth; scrollbar-width: none; }
 #tab-list::-webkit-scrollbar { height: 0; }
 .tab-scroll-btn {
   width: 18px; height: 22px; flex-shrink: 0;
@@ -1186,10 +1187,10 @@ hr.bulk-divider { border: none; border-top: 1px solid var(--border-light); margi
 #toolbar { position: absolute; top: 12px; right: 12px; left: 12px; display: flex; align-items: center; gap: 2px; background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 10px; padding: 5px 6px; box-shadow: 0 2px 12px rgba(0,0,0,.06); z-index: var(--z-toolbar); }
 
 .toolbar-divider { width: 1px; height: 18px; background: var(--border-light); margin: 0 1px; flex-shrink: 0; }
-.toolbar-spacer { flex: 1; }
-.toolbar-btn { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border: none; background: transparent; border-radius: 6px; cursor: pointer; color: var(--text-muted); transition: all var(--dur-fast); }
+.toolbar-spacer { flex: 1 1 6px; min-width: 4px; }
+.toolbar-btn { width: 26px; height: 26px; padding: 0; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: none; background: transparent; border-radius: 6px; cursor: pointer; color: var(--text-muted); transition: all var(--dur-fast); }
 .toolbar-bp {
-  font-size: 11px; font-weight: 600; color: var(--text-muted); white-space: nowrap;
+  font-size: 11px; font-weight: 600; color: var(--text-muted); white-space: nowrap; flex-shrink: 0;
   padding: 3px 8px; letter-spacing: .3px; background: none; border: 1.5px solid transparent;
   border-radius: var(--radius-input); cursor: pointer; transition: all var(--dur-fast); font-family: inherit;
 }
@@ -1744,7 +1745,8 @@ input[type="color"]:hover { border-color: var(--accent); }
 #map-container.linear-mode { overflow-y: auto; align-items: flex-start; }
 #map-container.linear-mode #plasmid-svg { display: none; }
 #map-container.linear-mode .linear-svg { display: block !important; }
-#toolbar-view-toggle.active {
+#toolbar-view-toggle.active,
+#toolbar-seq-view.active {
   background: var(--accent-bg);
   color: var(--accent);
 }
@@ -1787,12 +1789,41 @@ input[type="color"]:hover { border-color: var(--accent); }
 .wt-btn-next { background: var(--accent); color: #fff; font-size: 12px; padding: 6px 16px; border-radius: 6px; }
 .wt-btn-next:hover { background: var(--accent-dark); }
 
-/* === Panel toggle + toolbar overflow (hidden on desktop) === */
+/* === Panel toggle + toolbar overflow (hidden on wide desktop) === */
 .panel-toggle { display: none; }
 .panel-overlay { display: none; }
 #toolbar-overflow-btn { display: none; }
 .toolbar-overflow-menu { display: none; }
+.toolbar-tools-items { display: contents; }
 .toolbar-overflow-items { display: contents; }
+
+@media (max-width: 1180px) {
+  .toolbar-overflow-items { display: none; }
+  #toolbar-overflow-btn { display: flex; }
+  #toolbar-bp { padding: 3px 5px; }
+  #export-fab { padding: 6px 10px; gap: 5px; }
+  .toolbar-overflow-menu {
+    position: absolute; top: calc(100% + 6px); right: 0;
+    background: var(--bg-card); border: 1px solid var(--border-light);
+    border-radius: 10px; box-shadow: var(--shadow-popover);
+    padding: 4px; z-index: var(--z-popover-menu); display: none;
+    flex-direction: column; gap: 2px; min-width: 220px; width: max-content; max-width: calc(100vw - 24px);
+  }
+  .toolbar-overflow-menu.open { display: flex; }
+  .toolbar-overflow-menu .toolbar-btn {
+    width: 100%; height: auto; padding: 8px 10px; border-radius: 6px;
+    justify-content: flex-start; gap: 10px; font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .toolbar-overflow-menu .toolbar-btn::after {
+    content: attr(title); font-size: 12px; white-space: nowrap;
+  }
+  .toolbar-overflow-menu .toolbar-btn:hover { background: var(--bg-hover); color: var(--accent); }
+  .toolbar-overflow-menu .toolbar-divider { width: 100%; height: 1px; margin: 2px 0; }
+}
+@media (max-width: 880px) {
+  .toolbar-tools-items { display: none; }
+}
 
 /* === Responsive: tablets and phones === */
 @media (max-width: 768px) {
@@ -1999,6 +2030,13 @@ input[type="color"]:hover { border-color: var(--accent); }
 
 /* Popover now hangs off the toolbar instead of rising from the corner */
 #export-popover { top: var(--popover-toolbar-top); bottom: auto; right: 14px; }
+
+@media (max-width: 1180px) {
+  #toolbar { gap: 1px; padding: 5px; }
+  .toolbar-btn { width: 24px; height: 24px; }
+  #toolbar-bp { padding: 3px 5px; font-size: 10.5px; }
+  #export-fab { padding: 6px 10px; gap: 5px; font-size: 11.5px; }
+}
 
 /* ============================================================
    Panel hierarchy
@@ -2910,7 +2948,7 @@ input[type="color"]:hover { border-color: var(--accent); }
 }
 .seq-view-rows {
   display: flex; flex-direction: column; gap: 14px;
-  font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace; font-size: 13px;
+  font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace; font-size: 12px;
 }
 .seq-row-block {
   background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 10px;

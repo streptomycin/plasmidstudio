@@ -261,8 +261,8 @@
           <div id="add-primer-error" class="error-msg" style="display:none"></div>
           <button class="btn-primary" id="add-primer-btn">Add Primer</button>
           <div class="re-divider"><span>or</span></div>
-          <button class="btn-secondary" id="open-cloning-from-primers" title="Design or test primers for NEB HiFi (Gibson) and Golden Gate cloning">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Cloning Studio (HiFi / Golden Gate)
+          <button class="btn-secondary" id="open-cloning-from-primers" title="Design or test primers for NEB HiFi (Gibson), Golden Gate, Restriction Cloning, and Mutagenesis">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Cloning Studio (HiFi / GG / RE / SDM)
           </button>
         </div>
       </div>
@@ -385,11 +385,11 @@
     <button class="toolbar-btn" id="toolbar-pan-reset" title="Reset zoom & pan" aria-label="Reset zoom and pan" style="display:none">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 0 1-14.85 3.36L1 14"/><polyline points="1 20 1 14 7 14"/></svg>
     </button>
-    <span class="toolbar-overflow-items">
+    <span class="toolbar-tools-items">
     <button class="toolbar-btn" id="toolbar-digest" title="Restriction Digest &amp; Gel (D)" aria-label="Restriction digest and virtual gel">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
     </button>
-    <button class="toolbar-btn" id="toolbar-cloning" title="Cloning Studio: HiFi &amp; Golden Gate (C)" aria-label="Cloning Studio for NEB HiFi and Golden Gate assembly">
+    <button class="toolbar-btn" id="toolbar-cloning" title="Cloning Studio: HiFi, Golden Gate, RE &amp; SDM (C)" aria-label="Cloning Studio for NEB HiFi, Golden Gate, Restriction Cloning and Mutagenesis">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
     </button>
     <button class="toolbar-btn" id="toolbar-codon" title="Codon Usage, Optimizer &amp; Silent Sites (U)" aria-label="Codon Usage, Optimizer and Silent Restriction Site Tool">
@@ -398,6 +398,8 @@
     <button class="toolbar-btn" id="toolbar-sanger" title="Align Sanger Reads &amp; .ab1 Chromatograms (A)" aria-label="Align Sanger sequencing reads and view ab1 chromatograms">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 18 5 18 7 8 10 18 13 5 16 18 19 11 22 18"/></svg>
     </button>
+    </span>
+    <span class="toolbar-overflow-items">
     <button class="toolbar-btn" id="open-style-themes" title="Feature Styles" aria-label="Feature style themes">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
     </button>
@@ -615,8 +617,8 @@
           <option value="off">Trans: Off</option>
         </select>
         <select id="seq-opt-bpr" title="Bases per row">
-          <option value="60">60 bp/row</option>
-          <option value="80" selected>80 bp/row</option>
+          <option value="60" selected>60 bp/row</option>
+          <option value="80">80 bp/row</option>
           <option value="100">100 bp/row</option>
         </select>
         <button type="button" class="btn-sm btn-secondary" id="seq-back-map-btn" title="Back to Map view">Map View</button>
@@ -1543,15 +1545,15 @@
   <!-- Codon Usage, Optimizer & Silent Restriction Site Modal -->
   <div id="codon-modal" class="modal-overlay cloning-modal-overlay" role="dialog" aria-modal="true" aria-label="Codon Usage & Optimizer">
     <div class="modal-card codon-modal-card">
-      <div class="digest-modal-header">
-        <div class="digest-modal-title">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h2m4 0h4M7 12h4m4 0h2M7 16h3m3 0h4"/></svg>
+      <div class="digest-header">
+        <div class="digest-header-left">
+          <svg class="digest-header-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h2m4 0h4M7 12h4m4 0h2M7 16h3m3 0h4"/></svg>
           <div>
-            <h2>Codon Usage &amp; Optimizer</h2>
-            <span id="codon-subtitle" class="digest-subtitle">Analyze CAI, optimize CDS sequences, and introduce or remove restriction sites silently</span>
+            <div class="digest-title">Codon Usage &amp; Optimizer</div>
+            <div id="codon-subtitle" class="digest-subtitle">Analyze CAI, optimize CDS sequences, and introduce or remove restriction sites silently</div>
           </div>
         </div>
-        <div class="digest-header-actions">
+        <div class="digest-header-controls">
           <div class="dir-toggle cloning-method-toggle" id="codon-tab-toggle" role="tablist">
             <button class="active" data-ctab="inspect" role="tab" aria-selected="true">Inspector</button>
             <button data-ctab="optimize" role="tab" aria-selected="false">Optimize CDS</button>
@@ -1702,15 +1704,15 @@
   <!-- ORF Finder & Auto-Annotate Common Features Modal -->
   <div id="annotate-modal" class="modal-overlay cloning-modal-overlay" role="dialog" aria-modal="true" aria-label="ORF Finder & Auto-Annotate">
     <div class="modal-card codon-modal-card">
-      <div class="digest-modal-header">
-        <div class="digest-modal-title">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+      <div class="digest-header">
+        <div class="digest-header-left">
+          <svg class="digest-header-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
           <div>
-            <h2>ORF Finder &amp; Auto-Annotate</h2>
-            <span class="digest-subtitle">Detect common plasmid features and 6-frame open reading frames automatically</span>
+            <div class="digest-title">ORF Finder &amp; Auto-Annotate</div>
+            <div class="digest-subtitle">Detect common plasmid features and 6-frame open reading frames automatically</div>
           </div>
         </div>
-        <div class="digest-header-actions">
+        <div class="digest-header-controls">
           <div class="dir-toggle cloning-method-toggle" id="ann-tab-toggle" role="tablist">
             <button class="active" data-atab="common" role="tab" aria-selected="true">Auto-Annotate</button>
             <button data-atab="orf" role="tab" aria-selected="false">ORF Finder (6-Frame)</button>
@@ -1808,15 +1810,15 @@
   <!-- Sanger Sequencing Alignment & .ab1 Chromatogram Viewer Modal -->
   <div id="sanger-modal" class="modal-overlay cloning-modal-overlay" role="dialog" aria-modal="true" aria-label="Sanger Alignment & Chromatogram Viewer">
     <div class="modal-card cloning-modal-card">
-      <div class="digest-modal-header">
-        <div class="digest-modal-title">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 18 5 18 7 8 10 18 13 5 16 18 19 11 22 18"/></svg>
+      <div class="digest-header">
+        <div class="digest-header-left">
+          <svg class="digest-header-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 18 5 18 7 8 10 18 13 5 16 18 19 11 22 18"/></svg>
           <div>
-            <h2>Sanger Alignment &amp; Chromatogram Viewer</h2>
-            <span id="sanger-subtitle" class="digest-subtitle">Align .ab1 traces or .fasta/.seq reads to the current plasmid and inspect SNPs &amp; indels</span>
+            <div class="digest-title">Sanger Alignment &amp; Chromatogram Viewer</div>
+            <div id="sanger-subtitle" class="digest-subtitle">Align .ab1 traces or .fasta/.seq reads to the current plasmid and inspect SNPs &amp; indels</div>
           </div>
         </div>
-        <div class="digest-header-actions">
+        <div class="digest-header-controls">
           <label class="codon-chk"><input type="checkbox" id="sanger-trim-q" checked> Trim low-Q ends (&lt;Q20)</label>
           <button type="button" class="btn-sm btn-secondary" id="sanger-clear-btn">Clear Reads</button>
           <button id="sanger-close" class="digest-close-btn" aria-label="Close">&times;</button>

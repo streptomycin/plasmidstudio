@@ -13264,11 +13264,14 @@
     const isSDM = method === 'sdm';
     const v = _cloningState.vector;
 
-    // Show/hide mode toggle & Add Insert button appropriately
+    // Show/hide mode toggle & Add Insert button appropriately + update action labels
     const modeToggle = $('cloning-mode-toggle');
     if (modeToggle) modeToggle.style.display = (isRE || isSDM) ? 'none' : '';
     const addInsBtn = $('cl-add-insert-btn');
     if (addInsBtn) addInsBtn.style.display = (isRE || isSDM) ? 'none' : '';
+    const runBtn = $('cl-run-btn');
+    if (runBtn) runBtn.textContent = isSDM ? 'Design Mutagenesis' : isRE ? 'Run Ligation' : 'Run Assembly';
+    if (clOpenProductBtn) clOpenProductBtn.textContent = isSDM ? 'Open Mutated Plasmid in New Tab' : 'Open Assembled Plasmid in New Tab';
 
     // Ensure tabIdx points to a valid tab if source === 'tab'
     if (v.source === 'tab' && tabs.length > 0 && !tabs.some(t => t.idx === v.tabIdx)) {
@@ -14856,7 +14859,7 @@
   const $seqSelStats = $('seq-sel-stats');
 
   const _seqViewState = {
-    bpPerRow: 80,
+    bpPerRow: 60,
     showRe: true,
     showPrimers: true,
     showFeats: true,
@@ -15055,11 +15058,11 @@
       const rowRes = _seqViewState._cachedUniqueRe.filter(r => r.pos >= rowStart1 && r.pos <= rowEnd1);
       if (rowRes.length > 0) {
         html += '<div class="seq-track-layer">';
-        let lastCol = -99;
+        let lastEndCol = -99;
         rowRes.forEach(r => {
           const col = r.pos - rowStart1;
-          if (col - lastCol < 7) return; // avoid overlapping enzyme labels on same row
-          lastCol = col;
+          if (col < lastEndCol) return; // avoid overlapping enzyme labels on same row
+          lastEndCol = col + Math.max(8, r.name.length + 2);
           html += `<span class="seq-re-tag" style="left:${col}ch" title="${escHtml(r.name)} (${r.pos} bp)">${escHtml(r.name)}</span>`;
         });
         html += '</div>';
@@ -17340,11 +17343,14 @@
   // --- Mobile: panel drawer + toolbar overflow ---
   (function() {
     const MQ = window.matchMedia('(max-width: 768px)');
+    const OVERFLOW_MQ = window.matchMedia('(max-width: 1180px)');
+    const TOOLS_OVERFLOW_MQ = window.matchMedia('(max-width: 880px)');
     const panel = $('panel');
     const overlay = $('panel-overlay');
     const toggle = $('panel-toggle');
     const overflowBtn = $('toolbar-overflow-btn');
     const overflowMenu = $('toolbar-overflow-menu');
+    const toolsWrap = document.querySelector('.toolbar-tools-items');
     const overflowWrap = document.querySelector('.toolbar-overflow-items');
 
     function openDrawer() {
@@ -17370,17 +17376,23 @@
       if (e.key === 'Escape' && panel.classList.contains('drawer-open')) closeDrawer();
     });
 
-    // Toolbar overflow: move items into dropdown on mobile
+    // Toolbar overflow: move currently hidden toolbar groups into dropdown
     function buildOverflowMenu() {
-      if (!overflowWrap || !overflowMenu) return;
-      if (MQ.matches) {
-        // Clone buttons into overflow menu
-        overflowMenu.innerHTML = '';
-        overflowWrap.querySelectorAll('.toolbar-btn, .toolbar-divider').forEach(el => {
+      if (!overflowMenu) return;
+      overflowMenu.innerHTML = '';
+      const containers = [];
+      if (TOOLS_OVERFLOW_MQ.matches && toolsWrap) containers.push(toolsWrap);
+      if (OVERFLOW_MQ.matches && overflowWrap) containers.push(overflowWrap);
+      containers.forEach((wrap, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement('div');
+          sep.className = 'toolbar-divider';
+          overflowMenu.appendChild(sep);
+        }
+        wrap.querySelectorAll('.toolbar-btn, .toolbar-divider').forEach(el => {
           const clone = el.cloneNode(true);
           clone.removeAttribute('id');
           if (el.classList.contains('toolbar-btn')) {
-            // Clicking clone triggers the original
             clone.addEventListener('click', e => {
               e.stopPropagation();
               overflowMenu.classList.remove('open');
@@ -17389,7 +17401,7 @@
           }
           overflowMenu.appendChild(clone);
         });
-      }
+      });
     }
 
     if (overflowBtn) overflowBtn.addEventListener('click', e => {
@@ -17409,12 +17421,12 @@
       }
     });
 
-    // On resize: close drawer if going back to desktop
+    // On resize: close drawer / overflow menu if going back to wider desktop
     MQ.addEventListener('change', e => {
-      if (!e.matches) {
-        closeDrawer();
-        if (overflowMenu) overflowMenu.classList.remove('open');
-      }
+      if (!e.matches) closeDrawer();
+    });
+    OVERFLOW_MQ.addEventListener('change', e => {
+      if (!e.matches && overflowMenu) overflowMenu.classList.remove('open');
     });
   })();
 
