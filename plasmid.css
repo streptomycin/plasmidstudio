@@ -2056,10 +2056,10 @@ input[type="color"]:hover { border-color: var(--accent); }
 
 /* The list's own header carries more weight than a settings row */
 .panel-tabs { background: var(--bg-card); border-bottom: 1px solid var(--border); }
-.panel-tabs button { font-size: 11.5px; color: var(--text-secondary); padding: 12px 0; }
+.panel-tabs button { font-size: 10.5px; letter-spacing: .3px; color: var(--text-secondary); padding: 11px 2px; white-space: nowrap; }
 .panel-tabs button:hover { color: var(--text-primary); }
 .panel-tabs button.active { color: var(--accent); }
-.panel-tabs button.active::after { bottom: -1px; left: 12%; right: 12%; height: 2px; }
+.panel-tabs button.active::after { bottom: -1px; left: 10%; right: 10%; height: 2px; }
 
 /* It descends from the toolbar now, so it should animate downward */
 #export-popover.open { animation: exportDropIn .18s ease; }
@@ -2517,8 +2517,82 @@ input[type="color"]:hover { border-color: var(--accent); }
 }
 
 /* ============================================================
-   Origin & Reverse Complement Sequence Tools
+   Topology Toggle, Tab Badge & Origin/Reverse Complement Tools
    ============================================================ */
+.topology-toggle { margin-bottom: 10px; }
+.topology-toggle button { font-size: 11.5px; padding: 6px 8px; }
+.origin-row.disabled { opacity: .48; pointer-events: none; }
+.origin-linear-hint {
+  font-size: 10.5px; color: var(--text-muted); margin: -2px 0 7px; line-height: 1.35;
+}
+.tab-topo-badge {
+  font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .3px;
+  padding: 1px 4px; border-radius: 4px; flex-shrink: 0;
+  background: rgba(14,165,233,.14); color: #0284c7; border: 1px solid rgba(14,165,233,.28);
+}
+[data-theme="dark"] .tab-topo-badge,
+[data-theme="midnight"] .tab-topo-badge,
+[data-theme="dracula"] .tab-topo-badge,
+[data-theme="nord"] .tab-topo-badge,
+[data-theme="catppuccin"] .tab-topo-badge {
+  background: rgba(56,189,248,.16); color: #38bdf8; border-color: rgba(56,189,248,.32);
+}
+
+/* ============================================================
+   Dedicated Cloning Sidebar Tab
+   ============================================================ */
+.cloning-tab-section { padding-bottom: 14px; }
+.cloning-tab-context {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; margin-bottom: 12px;
+  background: var(--bg-input); border: 1px solid var(--border-light); border-radius: 10px;
+  font-size: 11.5px;
+}
+.cl-ctx-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cl-ctx-name { font-weight: 700; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-ctx-meta { font-size: 10.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.topo-pill {
+  font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  white-space: nowrap; flex-shrink: 0;
+}
+.topo-pill.circular { background: var(--accent-bg); color: var(--accent); border: 1px solid var(--accent-light); }
+.topo-pill.linear { background: rgba(14,165,233,.14); color: #0284c7; border: 1px solid rgba(14,165,233,.32); }
+[data-theme="dark"] .topo-pill.linear,
+[data-theme="midnight"] .topo-pill.linear,
+[data-theme="dracula"] .topo-pill.linear,
+[data-theme="nord"] .topo-pill.linear,
+[data-theme="catppuccin"] .topo-pill.linear { color: #38bdf8; }
+.cloning-method-cards { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.cloning-method-card {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  padding: 9px 10px; border-radius: 10px;
+  background: var(--bg-input); border: 1px solid var(--border);
+  cursor: pointer; transition: all var(--dur-fast);
+}
+.cloning-method-card:hover {
+  background: var(--bg-hover); border-color: var(--accent); transform: translateY(-0.5px);
+}
+.cl-mc-icon {
+  width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+.cl-mc-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.cl-mc-title { font-size: 12.5px; font-weight: 700; color: var(--text-primary); }
+.cl-mc-desc { font-size: 10.5px; font-weight: 400; color: var(--text-muted); line-height: 1.3; }
+.cloning-tab-quick-row { padding: 0; }
+.cloning-tab-last-card {
+  padding: 10px 11px; border-radius: 10px;
+  background: var(--bg-input); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.cl-last-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.cl-last-title { font-size: 12px; font-weight: 700; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-last-meta { font-size: 10.5px; color: var(--text-secondary); line-height: 1.4; }
+.cl-last-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.cl-last-actions .btn-sm { flex: 1; padding: 5px 8px; font-size: 11px; }
+.cloning-tab-tool-btns { display: flex; flex-direction: column; gap: 6px; }
+.cloning-tab-tool-btns .btn-secondary { font-size: 12px; padding: 7px 10px; }
+
 .seq-tools-block {
   margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-divider);
 }

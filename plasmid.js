@@ -1336,7 +1336,7 @@
       plasmidName: $plasmidName.value,
       seqLength: $seqLength.value,
       seqInput: $seqInput.value,
-      inputMode, viewMode,
+      inputMode, viewMode, topology,
       collapsedSections,
     });
   }
@@ -1367,7 +1367,7 @@
       plasmidName: $plasmidName.value,
       seqLength: $seqLength.value,
       seqInput: _lastUndoSeq,
-      inputMode, viewMode,
+      inputMode, viewMode, topology,
     };
   }
 
@@ -1408,7 +1408,10 @@
     lengthFormat = s.lengthFormat;
     mapRotation = s.mapRotation || 0;
     inputMode = s.inputMode;
-    if (s.viewMode) setViewMode(s.viewMode);
+    topology = s.topology || (s.viewMode === 'linear' ? 'linear' : 'circular');
+    if (typeof syncTopologyUI === 'function') syncTopologyUI();
+    const targetView = s.viewMode || (topology === 'linear' ? 'linear' : 'circular');
+    setViewMode(topology === 'linear' && targetView === 'circular' ? 'linear' : targetView, { silent: true });
     $plasmidName.value = s.plasmidName || 'Untitled';
     $seqLength.value = s.seqLength || '3000';
     $seqInput.value = s.seqInput || '';
@@ -1483,6 +1486,7 @@
     renderFeatureList();
     renderMarkerList();
     if (typeof renderPrimerList === 'function') renderPrimerList();
+    if (typeof renderCloningTab === 'function') renderCloningTab();
     render();
     updateUndoRedoButtons();
   }
@@ -1664,9 +1668,10 @@
     }
     updateReFinderBtn();
     if (typeof renderPrimerList === 'function') renderPrimerList();
+    if (typeof renderCloningTab === 'function') renderCloningTab();
     scheduleRender();
   });
-  $plasmidName.addEventListener('input', () => { pushUndoDebounced(); scheduleRender(); });
+  $plasmidName.addEventListener('input', () => { pushUndoDebounced(); if (typeof renderCloningTab === 'function') renderCloningTab(); scheduleRender(); });
 
   // --- Whole-Plasmid Sequence Tools: Reverse Complement & Set Origin (Position 1) ---
   function reverseComplementPlasmid() {
@@ -1699,12 +1704,17 @@
     renderMarkerList();
     if (typeof renderPrimerList === 'function') renderPrimerList();
     render();
-    recordHistory('Reverse complemented plasmid');
+    const molLabel = isPlasmidCircular() ? 'plasmid' : 'linear sequence';
+    recordHistory(`Reverse complemented ${molLabel}`);
     saveAllProjects();
-    showToast('Plasmid reverse complemented', 'success');
+    showToast(isPlasmidCircular() ? 'Plasmid reverse complemented' : 'Linear sequence reverse complemented', 'success');
   }
 
   function setPlasmidOrigin(newOriginPos) {
+    if (!isPlasmidCircular()) {
+      showToast('Origin shift applies to circular plasmids only (linear DNA has fixed 5\u2032/3\u2032 ends)', 'info');
+      return;
+    }
     const seq = getSequence();
     const total = seq.length > 0 ? seq.length : getLength();
     const pos = parseInt(newOriginPos);
@@ -1835,6 +1845,7 @@
     // Sequence composition
     html += '<div class="stats-section-title">Sequence</div>';
     html += '<table class="stats-table">';
+    html += `<tr><td>Topology</td><td>${isPlasmidCircular() ? 'Circular plasmid' : 'Linear DNA (free 5&prime;/3&prime; ends)'}</td></tr>`;
     html += `<tr><td>Length</td><td>${total.toLocaleString()} bp</td></tr>`;
 
     if (hasSeq) {
@@ -1883,7 +1894,7 @@
         mw += counts[b] * (nMW[b] + nMW[compBase[b]]);
       }
       // Subtract water for phosphodiester bonds: N bonds per strand for circular, (N-1) for linear
-      const isCircular = viewMode === 'circular' || !viewMode;
+      const isCircular = isPlasmidCircular();
       const bondsPerStrand = isCircular ? resolved : Math.max(0, resolved - 1);
       mw -= bondsPerStrand * 2 * 18.02;
       // Ambiguous bases: use average (dNMP ≈ 327 Da sense + 327 Da complement)
@@ -2947,7 +2958,7 @@
     const total = getLength();
     const name = $plasmidName.value;
     const bpEl = $toolbarBp;
-    if (bpEl) bpEl.textContent = total > 0 ? total.toLocaleString('en-US') + ' bp' : '';
+    if (bpEl) bpEl.textContent = total > 0 ? total.toLocaleString('en-US') + ' bp' + (isPlasmidCircular() ? '' : ' \u00b7 Linear') : '';
     let html = '';
 
     // Open rotation group (everything except center text rotates)
@@ -3480,8 +3491,80 @@
     }
   }
 
-  // --- Linear map view ---
-  let viewMode = 'circular'; // 'circular' | 'linear'
+  // --- Topology & Linear map view ---
+  let topology = 'circular'; // 'circular' | 'linear' (biological molecule topology)
+  let viewMode = 'circular'; // 'circular' | 'linear' | 'sequence' (display layout)
+  let lastMapView = 'circular';
+
+  function isPlasmidCircular() { return topology !== 'linear'; }
+
+  function syncTopologyUI() {
+    const circ = isPlasmidCircular();
+    const tog = $('topology-toggle');
+    if (tog) {
+      tog.querySelectorAll('button').forEach(b => {
+        b.classList.toggle('active', b.dataset.topo === (circ ? 'circular' : 'linear'));
+      });
+    }
+    const oRow = $('origin-row');
+    const oPos = $('set-origin-pos');
+    const oBtn = $('set-origin-btn');
+    const oHint = $('origin-linear-hint');
+    if (oRow) oRow.classList.toggle('disabled', !circ);
+    if (oPos) oPos.disabled = !circ;
+    if (oBtn) oBtn.disabled = !circ;
+    if (oHint) oHint.style.display = circ ? 'none' : '';
+    const rcLbl = $('plasmid-revcomp-label');
+    if (rcLbl) rcLbl.textContent = circ ? 'Reverse Complement Plasmid' : 'Reverse Complement Sequence';
+    const circOpts = $('circular-opts');
+    if (circOpts) circOpts.style.display = (viewMode === 'circular' && circ) ? '' : 'none';
+    const viewBtn = $('toolbar-view-toggle');
+    if (viewBtn && !circ) {
+      viewBtn.title = 'Linear DNA (switch Topology to Circular in sidebar for circular map)';
+    }
+    if (typeof renderCloningTab === 'function') renderCloningTab();
+  }
+
+  function setTopology(nextTopo, opts) {
+    const o = opts || {};
+    const next = nextTopo === 'linear' ? 'linear' : 'circular';
+    if (!o.silent && next === topology) return;
+    if (!o.silent) pushUndo();
+    topology = next;
+    if (typeof _seqViewState === 'object' && _seqViewState) _seqViewState._cachedSeq = '';
+    syncTopologyUI();
+    if (next === 'linear') {
+      lastMapView = 'linear';
+      if (viewMode === 'circular') {
+        setViewMode('linear', { silent: true });
+      } else if (viewMode === 'linear') {
+        _renderLinear();
+      } else if (viewMode === 'sequence' && typeof _renderSequenceView === 'function') {
+        _renderSequenceView(true);
+      }
+    } else {
+      if (!o.keepView && viewMode === 'linear') {
+        setViewMode('circular', { silent: true });
+      } else if (viewMode === 'sequence' && typeof _renderSequenceView === 'function') {
+        _renderSequenceView(true);
+      } else {
+        render();
+      }
+    }
+    if (typeof renderPrimerList === 'function') renderPrimerList();
+    if (typeof _updatePrimerInputPreview === 'function') _updatePrimerInputPreview();
+    if (!o.silent) {
+      recordHistory(next === 'linear' ? 'Changed topology to linear DNA' : 'Changed topology to circular plasmid');
+      saveCurrentProjectState();
+      renderTabBar();
+      saveAllProjects();
+      showToast(next === 'linear' ? 'Switched to Linear DNA (free 5\u2032/3\u2032 ends)' : 'Switched to Circular Plasmid', 'info');
+    }
+  }
+
+  $('topology-toggle')?.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => setTopology(btn.dataset.topo));
+  });
 
   // Linear view config
   let linearCfg = { bpPerRow: 0, bbHeight: 4 }; // 0 = auto (single row)
@@ -3509,6 +3592,8 @@
 
     const total = getLength();
     const name = $plasmidName.value;
+    const bpEl = $toolbarBp;
+    if (bpEl) bpEl.textContent = total > 0 ? total.toLocaleString('en-US') + ' bp' + (isPlasmidCircular() ? '' : ' \u00b7 Linear') : '';
     const pad = { left: 60, right: 30, top: 40, bottom: 30 };
     const mapW = 800;
     const trackH = 20;
@@ -3547,8 +3632,9 @@
     let html = '';
 
     // Title (once at top)
+    const linTopoTag = isPlasmidCircular() ? '' : ' \u00b7 Linear';
     html += `<text x="${pad.left}" y="${pad.top - 12}" font-size="15" font-weight="700" fill="var(--text, #1e293b)" font-family="sans-serif">${escHtml(name)}</text>`;
-    html += `<text x="${pad.left + mapW}" y="${pad.top - 12}" text-anchor="end" font-size="11" fill="var(--text-muted, #94a3b8)" font-family="sans-serif">${total.toLocaleString()} bp${rowCount > 1 ? ' \u00b7 ' + rowCount + ' rows' : ''}</text>`;
+    html += `<text x="${pad.left + mapW}" y="${pad.top - 12}" text-anchor="end" font-size="11" fill="var(--text-muted, #94a3b8)" font-family="sans-serif">${total.toLocaleString()} bp${linTopoTag}${rowCount > 1 ? ' \u00b7 ' + rowCount + ' rows' : ''}</text>`;
 
     for (let row = 0; row < rowCount; row++) {
       const rowStart = row * bpPerRow;
@@ -3567,6 +3653,15 @@
       // Backbone
       const bbEdge = bbCfg.edgeWidth > 0 ? ` stroke="${bbCfg.edge}" stroke-width="${bbCfg.edgeWidth}"` : '';
       html += `<rect x="${pad.left}" y="${bbY}" width="${mapW}" height="${bbH}" rx="${bbH / 2}" fill="${bbCfg.fill}" opacity="${bbCfg.opacity != null ? bbCfg.opacity : 1}"${bbEdge} class="linear-bb"/>`;
+      // Free 5' and 3' end markers for true linear DNA (PCR products / fragments)
+      if (!isPlasmidCircular()) {
+        if (row === 0) {
+          html += `<text x="${pad.left - 10}" y="${bbY + bbH / 2}" text-anchor="end" dominant-baseline="central" font-size="10" font-weight="700" fill="var(--accent, #6366f1)" font-family="SF Mono, Consolas, monospace">5&prime;</text>`;
+        }
+        if (row === rowCount - 1) {
+          html += `<text x="${pad.left + mapW + 8}" y="${bbY + bbH / 2}" text-anchor="start" dominant-baseline="central" font-size="10" font-weight="700" fill="var(--accent, #6366f1)" font-family="SF Mono, Consolas, monospace">3&prime;</text>`;
+        }
+      }
       // Backbone hover highlight + hit area
       const hitH = Math.max(bbH + 4, 14);
       const hitY = bbY - (hitH - bbH) / 2;
@@ -3915,12 +4010,21 @@
     if (_afterLinearRender) _afterLinearRender(svgW, svgH);
   }
 
-  function setViewMode(mode) {
+  function setViewMode(mode, opts) {
+    const o = opts || {};
+    if (mode === 'circular' && !isPlasmidCircular()) {
+      if (!o.silent) {
+        showToast('Linear DNA uses Linear or Sequence view \u2014 switch Topology to Circular to wrap into a ring', 'info');
+      }
+      mode = 'linear';
+    }
     viewMode = mode;
+    if (mode === 'circular' || mode === 'linear') lastMapView = mode;
     const mc = $mapContainer;
     const btn = $('toolbar-view-toggle');
     const seqBtn = $('toolbar-seq-view');
     const linOpts = $('linear-opts');
+    const circOpts = $('circular-opts');
     const panToggle = $('toolbar-pan-toggle');
     const isPanMode = panToggle && panToggle.classList.contains('toolbar-btn-active');
     mc.classList.toggle('sequence-mode', mode === 'sequence');
@@ -3930,13 +4034,15 @@
       mc.classList.remove('linear-mode');
       btn.classList.remove('active');
       if (linOpts) linOpts.style.display = 'none';
+      if (circOpts) circOpts.style.display = 'none';
       if (typeof _renderSequenceView === 'function') _renderSequenceView(true);
     } else if (mode === 'linear') {
       mc.classList.add('linear-mode');
       btn.classList.add('active');
       btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/></svg>';
-      btn.title = 'Switch to circular view (L)';
+      btn.title = isPlasmidCircular() ? 'Switch to circular view (L)' : 'Linear DNA (switch Topology to Circular in sidebar for circular map)';
       if (linOpts) linOpts.style.display = '';
+      if (circOpts) circOpts.style.display = 'none';
       $svg.classList.remove('pan-mode');
       if (isPanMode && $linearSvg) $linearSvg.classList.add('pan-mode');
       _renderLinear();
@@ -3946,6 +4052,7 @@
       btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="17" y2="12"/><line x1="3" y1="18" x2="14" y2="18"/></svg>';
       btn.title = 'Switch to linear view (L)';
       if (linOpts) linOpts.style.display = 'none';
+      if (circOpts) circOpts.style.display = '';
       if ($linearSvg) $linearSvg.classList.remove('pan-mode');
       if (isPanMode) $svg.classList.add('pan-mode');
       render();
@@ -3959,10 +4066,16 @@
   });
 
   $('toolbar-view-toggle').addEventListener('click', () => {
+    if (!isPlasmidCircular()) {
+      if (viewMode === 'sequence') setViewMode('linear');
+      else showToast('Linear DNA uses Linear or Sequence view \u2014 switch Topology to Circular to wrap into a ring', 'info');
+      return;
+    }
     setViewMode(viewMode === 'linear' ? 'circular' : 'linear');
   });
   $('toolbar-seq-view')?.addEventListener('click', () => {
-    setViewMode(viewMode === 'sequence' ? 'circular' : 'sequence');
+    const backView = isPlasmidCircular() ? (lastMapView || 'circular') : 'linear';
+    setViewMode(viewMode === 'sequence' ? backView : 'sequence');
   });
 
   // Event delegation on linear SVG - click, hover, tooltip, right-click
@@ -4120,7 +4233,7 @@
     const p = primers[pIdx];
     if (!p) return null;
     const bIdx = el ? parseInt(el.closest('.primer-group')?.dataset.bindIdx || '0') : 0;
-    const hits = findPrimerBindings(p.seq, getSequence(), viewMode !== 'linear', 12);
+    const hits = findPrimerBindings(p.seq, getSequence(), isPlasmidCircular(), 12);
     const b = hits[bIdx] || hits[0] || null;
     return {
       name: p.name, type: 'primer', primerSeq: p.seq,
@@ -7512,7 +7625,8 @@
     // LOCUS line: name, length, type, topology, date
     const namePad = name.padEnd(16);
     const lenStr = total.toString().padStart(11);
-    gb += `LOCUS       ${namePad}${lenStr} bp    DNA     circular     ${dateStr}\n`;
+    const topoStr = (isPlasmidCircular() ? 'circular' : 'linear').padEnd(8);
+    gb += `LOCUS       ${namePad}${lenStr} bp    DNA     ${topoStr}     ${dateStr}\n`;
     gb += `DEFINITION  ${name}.\n`;
     gb += `ACCESSION   .\n`;
     gb += `VERSION     .\n`;
@@ -7561,7 +7675,7 @@
       if (primers.length > 0 && seq) {
         for (const p of primers) {
           if (p.visible === false || !p.seq) continue;
-          const hits = findPrimerBindings(p.seq, seq, viewMode !== 'linear', 12);
+          const hits = findPrimerBindings(p.seq, seq, isPlasmidCircular(), 12);
           for (const b of hits) {
             let loc = b.end >= b.start ? `${b.start}..${b.end}` : `join(${b.start}..${total},1..${b.end})`;
             if (b.strand === -1) loc = `complement(${loc})`;
@@ -7603,7 +7717,7 @@
     const enc = new TextEncoder();
     const name = ($plasmidName.value || 'Untitled').trim();
     const seq = getSequence().toUpperCase().replace(/[^ACGTN]/g, '');
-    const isCirc = viewMode !== 'linear';
+    const isCirc = isPlasmidCircular();
     const xmlEsc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
     const blocks = [];
@@ -7773,6 +7887,7 @@
     s.sl = state.seqLength;
     s.im = state.inputMode;
     if (state.viewMode === 'linear') s.vm = 'linear';
+    if (state.topology === 'linear') s.tp = 'linear';
     if (state.seqInput) s.si = state.seqInput;
     if (state.R !== 225) s.R = state.R;
     if (state.trackW !== 28) s.tW = state.trackW;
@@ -7818,6 +7933,7 @@
     state.seqLength = s.sl || '3000';
     state.inputMode = s.im || 'length';
     state.viewMode = s.vm || 'circular';
+    state.topology = s.tp || (s.vm === 'linear' ? 'linear' : 'circular');
     state.seqInput = s.si || '';
     state.R = s.R || 225;
     state.trackW = s.tW || 28;
@@ -7975,12 +8091,15 @@
     const records = text.split(/^\/\/\s*$/m).filter(r => r.trim());
     const record = records[0] || text;
 
-    const result = { name: '', sequence: '', features: [], primers: [] };
+    const result = { name: '', sequence: '', features: [], primers: [], isCircular: true };
 
-    // LOCUS line - first word after LOCUS on the same line is the name
-    const locusMatch = record.match(/^LOCUS[ \t]+(\S+)/m);
-    if (locusMatch) {
-      result.name = locusMatch[1];
+    // LOCUS line - first word after LOCUS on the same line is the name; detect linear vs circular
+    const locusLineMatch = record.match(/^LOCUS[ \t]+([^\r\n]+)/m);
+    if (locusLineMatch) {
+      const locusLine = locusLineMatch[1];
+      const nameTok = locusLine.match(/^(\S+)/);
+      if (nameTok) result.name = nameTok[1];
+      if (/\blinear\b/i.test(locusLine)) result.isCircular = false;
     }
 
     // DEFINITION line (fallback for name)
@@ -8218,10 +8337,12 @@
       }
       if (sg.features.length > 0) s.features = sg.features;
       if (sg.primers && sg.primers.length > 0) s.primers = sg.primers;
+      if (sg.isCircular === false) { s.topology = 'linear'; s.viewMode = 'linear'; }
       s.markers = [];
     } else if (ext === 'json') {
       s = JSON.parse(text);
       if (!s.features || !Array.isArray(s.features)) throw new Error('Invalid project file: missing features array.');
+      if (!s.topology) s.topology = s.viewMode === 'linear' ? 'linear' : 'circular';
     } else if (ext === 'gb' || ext === 'gbk' || ext === 'genbank' || text.match(/^LOCUS\s+/m)) {
       const gb = parseGenBank(text);
       if (!gb.sequence && gb.features.length === 0) throw new Error('Could not parse GenBank file.');
@@ -8233,6 +8354,7 @@
       }
       if (gb.features.length > 0) s.features = gb.features;
       if (gb.primers && gb.primers.length > 0) s.primers = gb.primers;
+      if (gb.isCircular === false) { s.topology = 'linear'; s.viewMode = 'linear'; }
       s.markers = [];
     } else if (ext === 'fasta' || ext === 'fa' || ext === 'fna' || ext === 'fsa' || text.startsWith('>')) {
       const fa = parseFasta(text);
@@ -8485,13 +8607,19 @@
     }
 
     if (e.key === 'l' || e.key === 'L') {
+      if (!isPlasmidCircular()) {
+        if (viewMode === 'sequence') setViewMode('linear');
+        else showToast('Linear DNA uses Linear or Sequence view \u2014 switch Topology to Circular to wrap into a ring', 'info');
+        return;
+      }
       setViewMode(viewMode === 'linear' ? 'circular' : 'linear');
       return;
     }
 
     if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
-      setViewMode(viewMode === 'sequence' ? 'circular' : 'sequence');
+      const backView = isPlasmidCircular() ? (lastMapView || 'circular') : 'linear';
+      setViewMode(viewMode === 'sequence' ? backView : 'sequence');
       return;
     }
 
@@ -8577,10 +8705,13 @@
 
   function generateProjectId() { return 'p' + (_projectIdCounter++) + '_' + Date.now(); }
 
-  function getBlankState(name, seqLen) {
+  function getBlankState(name, seqLen, topo) {
+    const t = topo === 'linear' ? 'linear' : 'circular';
     return {
       features: [], markers: [], primers: [], historyLog: [],
       inputMode: 'length',
+      topology: t,
+      viewMode: t === 'linear' ? 'linear' : 'circular',
       R: 220, trackW: 28, trackSpacing: 30,
       bbCfg: { fill:'#e2e8f0', edge:'#cbd5e1', edgeWidth:1, opacity:1 },
       tickCfg: {
@@ -8927,9 +9058,17 @@
       nameSpan.textContent = displayName;
       tab.appendChild(nameSpan);
 
-      // Show bp count from saved state
+      // Show topology badge & bp count from saved state
       try {
         const s = JSON.parse(proj.state);
+        const isLin = s.topology ? s.topology === 'linear' : s.viewMode === 'linear';
+        if (isLin) {
+          const topoBadge = document.createElement('span');
+          topoBadge.className = 'tab-topo-badge';
+          topoBadge.textContent = 'Lin';
+          topoBadge.title = 'Linear DNA sequence';
+          tab.appendChild(topoBadge);
+        }
         const bp = s.inputMode === 'sequence' && s.seqInput ? s.seqInput.replace(/[^a-zA-Z]/g,'').length : parseInt(s.seqLength) || 0;
         if (bp > 0) {
           const bpSpan = document.createElement('span');
@@ -9120,7 +9259,7 @@
 
   function _reScan() {
     const seq = getSequence();
-    const isCirc = viewMode !== 'linear';
+    const isCirc = isPlasmidCircular();
     _reCache = RE_ENZYMES.map(enz => ({
       enzyme: enz,
       sites: findCutSites(enz, seq, isCirc)
@@ -9879,7 +10018,9 @@
     stateObj.inputMode = 'sequence';
     stateObj.seqInput = frag.seq;
     stateObj.seqLength = String(frag.length);
-    stateObj.viewMode = (frag.uncut && digest.circular) ? 'circular' : 'linear';
+    const isCircFrag = !!(frag.uncut && digest.circular);
+    stateObj.topology = isCircFrag ? 'circular' : 'linear';
+    stateObj.viewMode = isCircFrag ? 'circular' : 'linear';
     stateObj.features = _remapFeaturesForFragment(frag, digest.seqLen);
 
     const endMarkers = [];
@@ -10849,7 +10990,7 @@
 
   function openDigestModal(initialEnzymes) {
     closeAllPopovers();
-    _digestState.circular = viewMode !== 'linear';
+    _digestState.circular = isPlasmidCircular();
     _digestState.selectedFragId = null;
     _digestState.hoveredFragId = null;
     // Sync topology toggle & methylation checkboxes UI
@@ -11410,7 +11551,7 @@
     const seq = getSequence();
     let bindHtml = '';
     if (seq.length > 0 && raw.length >= 10) {
-      const hits = findPrimerBindings(raw, seq, viewMode !== 'linear', 12);
+      const hits = findPrimerBindings(raw, seq, isPlasmidCircular(), 12);
       if (hits.length > 0) {
         const b = hits[0];
         const dir = b.strand === 1 ? 'Fwd (+)' : 'Rev (\u2212)';
@@ -11464,7 +11605,7 @@
     if (!$primerList) return;
     $primerList.innerHTML = '';
     const seq = getSequence();
-    const isCirc = viewMode !== 'linear';
+    const isCirc = isPlasmidCircular();
 
     if (primers.length === 0) {
       const li = document.createElement('li');
@@ -11709,6 +11850,7 @@
       }
     ],
     nextInsertId: 2,
+    outputTopology: 'circular', // 'circular' | 'linear'
     lastResult: null,
     lastDesignedPrimers: null // cached from last design run for "Fill from Designed"
   };
@@ -11724,8 +11866,9 @@
             idx,
             name: s.plasmidName || p.name || `Tab ${idx + 1}`,
             seq,
-            circular: s.viewMode !== 'linear',
+            circular: s.topology ? s.topology !== 'linear' : s.viewMode !== 'linear',
             features: Array.isArray(s.features) ? s.features : [],
+            markers: Array.isArray(s.markers) ? s.markers : [],
             primers: Array.isArray(s.primers) ? s.primers : []
           });
         }
@@ -11983,12 +12126,39 @@
       if (vecTemplate.length < 30) return { error: 'Vector DNA sequence must be at least 30 bp.' };
     }
 
-    // Prepare linearized vector backbone
+    // Prepare linearized vector / fragment 1 backbone
     const vLen = vecTemplate.length;
-    let vecCore = '', vecStart1 = 1, vecEnd1 = vLen, vecWraps = false, vecIsDigest = (v.linMethod === 'digest');
+    let vecCore = '', vecStart1 = 1, vecEnd1 = vLen, vecWraps = false;
+    let vecIsDigest = (v.linMethod === 'digest');
+    let vecIsPreLinear = (v.linMethod === 'linear');
     let vecGgLeftOH = null, vecGgRightOH = null;
 
-    if (vecIsDigest) {
+    if (vecIsPreLinear) {
+      if (_cloningState.method === 'goldengate') {
+        const ggEnz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme);
+        const ggFrags = digestWithTypeIIS(vecTemplate, ggEnz, false);
+        if (ggFrags.length > 0) {
+          const cleanBackbones = ggFrags.filter(f => !f.hasSite).sort((a, b) => b.length - a.length);
+          const chosen = cleanBackbones[0] || ggFrags.slice().sort((a, b) => b.length - a.length)[0];
+          vecCore = chosen.coreSeq;
+          vecGgLeftOH = chosen.leftOH;
+          vecGgRightOH = chosen.rightOH;
+          vecStart1 = chosen.start1;
+          vecEnd1 = Math.min(vLen, chosen.start1 + chosen.length - 1);
+          vecWraps = false;
+          vecIsDigest = true;
+        } else {
+          return { error: `Linear fragment "${vecName}" has no flanking ${ggEnz.name} cut sites. Select "PCR Amplification" to add ${ggEnz.name} tails to this linear template.` };
+        }
+      } else {
+        // HiFi: already-linear PCR product / gel-purified backbone used directly without vector PCR
+        vecCore = vecTemplate;
+        vecStart1 = 1;
+        vecEnd1 = vLen;
+        vecWraps = false;
+        vecIsDigest = true;
+      }
+    } else if (vecIsDigest) {
       if (_cloningState.method === 'goldengate') {
         const ggEnz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme);
         const ggFrags = digestWithTypeIIS(vecTemplate, ggEnz, vecCircular);
@@ -12003,7 +12173,7 @@
         vecGgRightOH = chosen.rightOH; // 5' overhang at vector end (joins insert 1's left end)
         vecStart1 = chosen.start1;
         vecEnd1 = ((chosen.start1 - 1 + chosen.length - 1) % vLen) + 1;
-        vecWraps = vecStart1 > vecEnd1 || chosen.length === vLen;
+        vecWraps = vecStart1 > vecEnd1 || (vecCircular && chosen.length === vLen);
       } else {
         const enzNames = [v.enz1, v.enz2].filter(Boolean);
         if (enzNames.length === 0) return { error: 'Select at least one restriction enzyme to linearize the vector.' };
@@ -12017,28 +12187,37 @@
         vecWraps = bb.wraps;
       }
     } else {
-      // PCR linearization of vector
-      const insPos = Math.max(1, Math.min(vLen, parseInt(v.insertPos) || 1));
-      const delEnd = parseInt(v.deleteEnd) || 0;
-      if (delEnd > 0 && delEnd !== insPos && delEnd <= vLen) {
-        // Delete insPos..delEnd; kept backbone starts at delEnd+1 and wraps to insPos-1
-        vecStart1 = delEnd === vLen ? 1 : delEnd + 1;
-        vecEnd1 = insPos === 1 ? vLen : insPos - 1;
-        if (vecStart1 <= vecEnd1) {
-          vecCore = vecTemplate.slice(vecStart1 - 1, vecEnd1);
-          vecWraps = false;
-        } else {
-          vecCore = vecTemplate.slice(vecStart1 - 1) + vecTemplate.slice(0, vecEnd1);
-          vecWraps = true;
-        }
+      // PCR linearization of vector (or PCR amplification of linear fragment 1)
+      if (!vecCircular) {
+        const s1 = Math.max(1, Math.min(vLen, parseInt(v.insertPos) || 1));
+        const e1 = parseInt(v.deleteEnd) > 0 ? Math.max(s1, Math.min(vLen, parseInt(v.deleteEnd))) : vLen;
+        vecStart1 = s1;
+        vecEnd1 = e1;
+        vecCore = vecTemplate.slice(s1 - 1, e1);
+        vecWraps = false;
       } else {
-        // Insert right before insPos: backbone runs insPos -> ... -> insPos-1 (full length)
-        vecStart1 = insPos;
-        vecEnd1 = insPos === 1 ? vLen : insPos - 1;
-        vecCore = vecTemplate.slice(insPos - 1) + vecTemplate.slice(0, insPos - 1);
-        vecWraps = insPos > 1;
+        const insPos = Math.max(1, Math.min(vLen, parseInt(v.insertPos) || 1));
+        const delEnd = parseInt(v.deleteEnd) || 0;
+        if (delEnd > 0 && delEnd !== insPos && delEnd <= vLen) {
+          // Delete insPos..delEnd; kept backbone starts at delEnd+1 and wraps to insPos-1
+          vecStart1 = delEnd === vLen ? 1 : delEnd + 1;
+          vecEnd1 = insPos === 1 ? vLen : insPos - 1;
+          if (vecStart1 <= vecEnd1) {
+            vecCore = vecTemplate.slice(vecStart1 - 1, vecEnd1);
+            vecWraps = false;
+          } else {
+            vecCore = vecTemplate.slice(vecStart1 - 1) + vecTemplate.slice(0, vecEnd1);
+            vecWraps = true;
+          }
+        } else {
+          // Insert right before insPos: backbone runs insPos -> ... -> insPos-1 (full length)
+          vecStart1 = insPos;
+          vecEnd1 = insPos === 1 ? vLen : insPos - 1;
+          vecCore = vecTemplate.slice(insPos - 1) + vecTemplate.slice(0, insPos - 1);
+          vecWraps = insPos > 1;
+        }
       }
-      if (vecCore.length < 30) return { error: 'Linearized vector backbone is too short (<30 bp).' };
+      if (vecCore.length < 30) return { error: 'Linearized backbone / fragment 1 is too short (<30 bp).' };
     }
 
     const resolved = [{
@@ -12049,6 +12228,7 @@
       templateCircular: vecCircular,
       coreSeq: vecCore,
       isDigest: vecIsDigest,
+      isPreLinear: vecIsPreLinear,
       ggLeftOH: vecGgLeftOH,
       ggRightOH: vecGgRightOH,
       features: _extractSliceFeatures(vecFeatures, vLen, vecStart1, vecEnd1, vecWraps, 1),
@@ -12129,7 +12309,9 @@
     const overlapLen = Math.max(15, Math.min(40, parseInt(_cloningState.hifiOverlap) || 20));
     const targetTm = Math.max(48, Math.min(72, parseFloat(_cloningState.hifiTm) || 60));
     const splitMode = _cloningState.hifiSplit || 'balanced';
+    const isLinearOut = _cloningState.outputTopology === 'linear';
     const n = frags.length;
+    const jCount = isLinearOut ? n - 1 : n;
 
     const pData = frags.map(f => {
       if (f.isDigest) return { fwdAnneal: '', revAnneal: '', fwdTail: '', revTail: '' };
@@ -12141,12 +12323,12 @@
     const junctions = [];
     const diagnostics = [];
 
-    for (let j = 0; j < n; j++) {
+    for (let j = 0; j < jCount; j++) {
       const A = frags[j];
       const B = frags[(j + 1) % n];
       let leftTake = 0, rightTake = 0;
       if (A.isDigest && B.isDigest) {
-        return { ok: false, diagnostics: [{ level: 'err', title: 'Invalid fragment setup', detail: 'Two adjacent digested fragments have no PCR overlap.' }] };
+        return { ok: false, outputTopology: isLinearOut ? 'linear' : 'circular', diagnostics: [{ level: 'err', title: 'Invalid fragment setup', detail: 'Two adjacent digested/pre-linearized fragments have no PCR overlap.' }] };
       } else if (A.isDigest) {
         leftTake = Math.min(overlapLen, A.coreSeq.length);
         rightTake = 0;
@@ -12186,6 +12368,14 @@
       });
     }
 
+    if (isLinearOut) {
+      diagnostics.push({
+        level: 'ok',
+        title: `Linear Intermediate Output (${n} fragments, ${jCount} internal junction${jCount > 1 ? 's' : ''})`,
+        detail: `Outer 5\u2032 end (${frags[0].name}) and 3\u2032 end (${frags[n - 1].name}) remain unclosed linear ends.`
+      });
+    }
+
     // Build primer table & assembled construct
     const designedPrimers = [];
     const segments = [];
@@ -12207,14 +12397,18 @@
         remappedFeatures.push(c);
       });
 
-      junctionMarkers.push({
-        name: `HiFi J${idx + 1}`,
-        position: startPos,
-        color: '#4f46e5',
-        ...MARKER_DEFAULTS,
-        outerLabel: true, outerText: `J${idx + 1} (${junctions[(idx - 1 + n) % n].overlapLen} bp)`,
-        innerLabel: true, innerText: String(startPos)
-      });
+      if (!isLinearOut || idx > 0) {
+        const jIdx = isLinearOut ? (idx - 1) : ((idx - 1 + n) % n);
+        const jNum = isLinearOut ? idx : (idx + 1);
+        junctionMarkers.push({
+          name: `HiFi J${jNum}`,
+          position: startPos,
+          color: '#4f46e5',
+          ...MARKER_DEFAULTS,
+          outerLabel: true, outerText: `J${jNum} (${junctions[jIdx].overlapLen} bp)`,
+          innerLabel: true, innerText: String(startPos)
+        });
+      }
 
       if (!f.isDigest) {
         const pd = pData[idx];
@@ -12258,6 +12452,7 @@
       ok: true,
       method: 'hifi',
       mode: 'design',
+      outputTopology: isLinearOut ? 'linear' : 'circular',
       assembledSeq,
       segments,
       junctions,
@@ -12270,7 +12465,9 @@
 
   // --- NEB HiFi (Gibson Assembly) Engine: Test User Primers ---
   function runHiFiTest(frags) {
+    const isLinearOut = _cloningState.outputTopology === 'linear';
     const n = frags.length;
+    const jCount = isLinearOut ? n - 1 : n;
     const diagnostics = [];
     const amplicons = [];
     const testedPrimers = [];
@@ -12281,7 +12478,7 @@
         amplicons.push({ seq: f.coreSeq, frag: f });
         diagnostics.push({
           level: 'ok',
-          title: `${f.name}: Linearized by restriction digest (${f.coreSeq.length.toLocaleString()} bp)`,
+          title: `${f.name}: ${f.isPreLinear ? 'Already linear DNA fragment' : 'Linearized by restriction digest'} (${f.coreSeq.length.toLocaleString()} bp)`,
           detail: 'Ready for homology assembly'
         });
         return;
@@ -12325,13 +12522,13 @@
     });
 
     if (!allPcrOk) {
-      return { ok: false, method: 'hifi', mode: 'test', diagnostics, primers: testedPrimers };
+      return { ok: false, method: 'hifi', mode: 'test', outputTopology: isLinearOut ? 'linear' : 'circular', diagnostics, primers: testedPrimers };
     }
 
     // Check pairwise homology overlaps between consecutive fragments
     const junctions = [];
     let allJunctionsOk = true;
-    for (let j = 0; j < n; j++) {
+    for (let j = 0; j < jCount; j++) {
       const seqA = amplicons[j].seq;
       const seqB = amplicons[(j + 1) % n].seq;
       const maxCheck = Math.min(80, seqA.length - 1, seqB.length - 1);
@@ -12366,29 +12563,33 @@
     }
 
     if (!allJunctionsOk) {
-      return { ok: false, method: 'hifi', mode: 'test', diagnostics, primers: testedPrimers };
+      return { ok: false, method: 'hifi', mode: 'test', outputTopology: isLinearOut ? 'linear' : 'circular', diagnostics, primers: testedPrimers };
     }
 
-    // Assemble circular sequence by trimming redundant overlap from the right end of each fragment
+    // Assemble sequence by trimming redundant overlap from the right end of each fragment with an outgoing junction
     let assembledSeq = '';
     const segments = [];
     const remappedFeatures = [];
     const junctionMarkers = [];
     for (let j = 0; j < n; j++) {
-      const ovLen = junctions[j].overlapLen;
-      const piece = amplicons[j].seq.slice(0, amplicons[j].seq.length - ovLen);
+      const ovLen = j < jCount ? junctions[j].overlapLen : 0;
+      const piece = ovLen > 0 ? amplicons[j].seq.slice(0, amplicons[j].seq.length - ovLen) : amplicons[j].seq;
       const startPos = assembledSeq.length + 1;
       assembledSeq += piece;
       const endPos = assembledSeq.length;
       segments.push({ name: frags[j].name, color: frags[j].color, start: startPos, end: endPos, length: piece.length, isVector: frags[j].isVector });
-      junctionMarkers.push({
-        name: `HiFi J${j + 1}`,
-        position: startPos,
-        color: '#4f46e5',
-        ...MARKER_DEFAULTS,
-        outerLabel: true, outerText: `J${j + 1} (${junctions[(j - 1 + n) % n].overlapLen} bp)`,
-        innerLabel: true, innerText: String(startPos)
-      });
+      if (!isLinearOut || j > 0) {
+        const jIdx = isLinearOut ? (j - 1) : ((j - 1 + n) % n);
+        const jNum = isLinearOut ? j : (j + 1);
+        junctionMarkers.push({
+          name: `HiFi J${jNum}`,
+          position: startPos,
+          color: '#4f46e5',
+          ...MARKER_DEFAULTS,
+          outerLabel: true, outerText: `J${jNum} (${junctions[jIdx].overlapLen} bp)`,
+          innerLabel: true, innerText: String(startPos)
+        });
+      }
       // Remap features from PCR span if available, or digested core
       const f = frags[j];
       const pcr = amplicons[j].pcr;
@@ -12426,30 +12627,33 @@
     }
 
     return {
-      ok: true, method: 'hifi', mode: 'test',
+      ok: true, method: 'hifi', mode: 'test', outputTopology: isLinearOut ? 'linear' : 'circular',
       assembledSeq, segments, junctions, diagnostics,
       primers: testedPrimers, features: remappedFeatures, markers: junctionMarkers
     };
   }
 
-  // Pick valid, unique, non-palindromic Golden Gate overhangs for N junctions
-  function _pickGoldenGateOverhangs(frags, ohLen) {
+  // Pick valid, unique, non-palindromic Golden Gate overhangs for circular (N) or linear (N-1) junctions
+  function _pickGoldenGateOverhangs(frags, ohLen, isLinearOut) {
     const n = frags.length;
+    const jCount = isLinearOut ? Math.max(1, n - 1) : n;
     const pool = ohLen === 3 ? GG_OVERHANGS_3 : GG_OVERHANGS_4;
     const used = new Set();
-    const ohs = new Array(n).fill(null);
+    const ohs = new Array(jCount).fill(null);
 
-    // If vector is Type IIS digested, Junction 0 (Vector right -> Insert 1 left) and Junction N-1 (Last Insert right -> Vector left) are fixed by the vector overhangs!
+    // If vector is Type IIS digested, fixed overhangs lock Junction 0 (and Junction N-1 for circular)
     const vec = frags[0];
-    if (vec.isDigest && vec.ggRightOH && vec.ggLeftOH) {
+    if (vec.isDigest && vec.ggRightOH) {
       ohs[0] = vec.ggRightOH;
-      ohs[n - 1] = vec.ggLeftOH;
       used.add(ohs[0]); used.add(revComp(ohs[0]));
-      used.add(ohs[n - 1]); used.add(revComp(ohs[n - 1]));
+      if (!isLinearOut && vec.ggLeftOH && jCount > 1) {
+        ohs[jCount - 1] = vec.ggLeftOH;
+        used.add(ohs[jCount - 1]); used.add(revComp(ohs[jCount - 1]));
+      }
     }
 
     // Apply any user-edited overhangs for unlocked junctions
-    for (let j = 0; j < n; j++) {
+    for (let j = 0; j < jCount; j++) {
       if (ohs[j]) continue;
       const custom = cleanDnaSeq(_cloningState.ggCustomOh[j] || '');
       if (custom.length === ohLen) {
@@ -12460,7 +12664,7 @@
 
     // Fill remaining junctions from Potapov high-fidelity pool
     let pIdx = 0;
-    for (let j = 0; j < n; j++) {
+    for (let j = 0; j < jCount; j++) {
       if (ohs[j]) continue;
       while (pIdx < pool.length && (used.has(pool[pIdx]) || used.has(revComp(pool[pIdx])))) pIdx++;
       const pick = pool[pIdx] || (ohLen === 3 ? 'ATG' : 'GGAG');
@@ -12469,6 +12673,46 @@
       pIdx++;
     }
     return ohs;
+  }
+
+  // Helper for linear Golden Gate test mode: cleave an outer fragment with a single internal Type IIS site
+  function _cleaveOuterLinearTypeIIS(sequence, enzyme, side) {
+    const seq = cleanDnaSeq(sequence);
+    const seqLen = seq.length;
+    if (!seqLen || !enzyme) return null;
+    const siteLen = enzyme.seq.length;
+    const cut5 = enzyme.cut;
+    const cut3 = enzyme.cut3 != null ? enzyme.cut3 : siteLen - cut5;
+    const ohLen = Math.abs(cut3 - cut5);
+    const events = [];
+    const reF = reToRegex(enzyme.seq);
+    let m;
+    while ((m = reF.exec(seq)) !== null) {
+      const lo = Math.min(m.index + cut5, m.index + cut3);
+      const hi = Math.max(m.index + cut5, m.index + cut3);
+      if (lo > 0 && hi < seqLen) events.push({ pos: lo, oh: seq.slice(lo, lo + ohLen) });
+      reF.lastIndex = m.index + 1;
+    }
+    const rc = revComp(enzyme.seq);
+    if (rc !== enzyme.seq.toUpperCase()) {
+      const reR = reToRegex(rc);
+      while ((m = reR.exec(seq)) !== null) {
+        const lo = Math.min(m.index + siteLen - cut3, m.index + siteLen - cut5);
+        const hi = Math.max(m.index + siteLen - cut3, m.index + siteLen - cut5);
+        if (lo > 0 && hi < seqLen) events.push({ pos: lo, oh: seq.slice(lo, lo + ohLen) });
+        reR.lastIndex = m.index + 1;
+      }
+    }
+    if (!events.length) return null;
+    events.sort((a, b) => a.pos - b.pos);
+    if (side === 'right') {
+      const ev = events[events.length - 1];
+      const fullSeq = seq.slice(0, ev.pos);
+      return { leftOH: '', rightOH: ev.oh, coreSeq: fullSeq, fullSeq, length: fullSeq.length };
+    }
+    const ev = events[0];
+    const fullSeq = seq.slice(ev.pos);
+    return { leftOH: ev.oh, rightOH: '', coreSeq: fullSeq.slice(ohLen), fullSeq, length: fullSeq.length };
   }
 
   // --- Golden Gate Assembly Engine: Design Primers ---
@@ -12482,7 +12726,9 @@
     const gapStr = 'A'.repeat(gapLen);
     const spacerLen = Math.max(3, Math.min(8, parseInt(_cloningState.ggSpacerLen) || 6));
     const targetTm = Math.max(48, Math.min(72, parseFloat(_cloningState.ggTm) || 60));
+    const isLinearOut = _cloningState.outputTopology === 'linear';
     const n = frags.length;
+    const jCount = isLinearOut ? n - 1 : n;
 
     const diagnostics = [];
 
@@ -12499,7 +12745,7 @@
     });
 
     // 2. Choose and validate junction overhangs
-    const ohs = _pickGoldenGateOverhangs(frags, ohLen);
+    const ohs = _pickGoldenGateOverhangs(frags, ohLen, isLinearOut);
     const seenOH = new Set();
     let ohError = false;
     ohs.forEach((oh, j) => {
@@ -12515,7 +12761,6 @@
     });
 
     // 3. Design primers for each PCR fragment
-    // Fragment i receives left overhang = ohs[(i - 1 + n) % n], right overhang = ohs[i]
     const designedPrimers = [];
     const segments = [];
     const junctions = [];
@@ -12524,30 +12769,34 @@
     const junctionMarkers = [];
 
     frags.forEach((f, idx) => {
-      const leftOH = ohs[(idx - 1 + n) % n];
-      const rightOH = ohs[idx];
+      const hasLeftJ = !isLinearOut || idx > 0;
+      const hasRightJ = !isLinearOut || idx < n - 1;
+      const leftOH = hasLeftJ ? ohs[isLinearOut ? (idx - 1) : ((idx - 1 + n) % n)] : '';
+      const rightOH = hasRightJ ? ohs[idx] : '';
       const spacerF = GG_SPACERS[(idx * 2) % GG_SPACERS.length].slice(0, spacerLen);
       const spacerR = GG_SPACERS[(idx * 2 + 1) % GG_SPACERS.length].slice(0, spacerLen);
 
       const startPos = assembledSeq.length + 1;
-      // Each ligated junction contributes leftOH + coreSeq
       assembledSeq += leftOH + f.coreSeq;
       const endPos = assembledSeq.length;
       segments.push({ name: f.name, color: f.color, start: startPos, end: endPos, length: leftOH.length + f.coreSeq.length, isVector: f.isVector });
 
-      junctions.push({
-        label: `${frags[(idx - 1 + n) % n].name} \u2192 ${f.name}`,
-        overhang: leftOH,
-        badge: leftOH
-      });
-      junctionMarkers.push({
-        name: `${enz.name} ${leftOH}`,
-        position: startPos,
-        color: '#d97706',
-        ...MARKER_DEFAULTS,
-        outerLabel: true, outerText: `GG:${leftOH}`,
-        innerLabel: true, innerText: String(startPos)
-      });
+      if (hasLeftJ) {
+        const prevIdx = isLinearOut ? (idx - 1) : ((idx - 1 + n) % n);
+        junctions.push({
+          label: `${frags[prevIdx].name} \u2192 ${f.name}`,
+          overhang: leftOH,
+          badge: leftOH
+        });
+        junctionMarkers.push({
+          name: `${enz.name} ${leftOH}`,
+          position: startPos,
+          color: '#d97706',
+          ...MARKER_DEFAULTS,
+          outerLabel: true, outerText: `GG:${leftOH}`,
+          innerLabel: true, innerText: String(startPos)
+        });
+      }
 
       // Shift features by leftOH.length inside this segment
       f.features.forEach(feat => {
@@ -12560,34 +12809,40 @@
       if (!f.isDigest) {
         const fa = designAnnealingPrimer(f.coreSeq, targetTm, 16, 35);
         const ra = designAnnealingPrimer(revComp(f.coreSeq), targetTm, 16, 35);
-        const rcRightOH = revComp(rightOH);
-        const fSeq = spacerF + enz.seq + gapStr + leftOH + fa.seq;
-        const rSeq = spacerR + enz.seq + gapStr + rcRightOH + ra.seq;
         const cleanName = f.name.replace(/\s+/g, '_').slice(0, 18);
+
+        const fSeq = hasLeftJ ? (spacerF + enz.seq + gapStr + leftOH + fa.seq) : fa.seq;
+        const fParts = hasLeftJ
+          ? [
+              { cls: 'cl-seq-spacer', text: spacerF.toLowerCase() },
+              { cls: 'cl-seq-site', text: enz.seq },
+              ...(gapStr ? [{ cls: 'cl-seq-spacer', text: gapStr.toLowerCase() }] : []),
+              { cls: 'cl-seq-oh', text: leftOH },
+              { cls: 'cl-seq-anneal', text: fa.seq }
+            ]
+          : [{ cls: 'cl-seq-anneal', text: fa.seq }];
+
+        const rcRightOH = hasRightJ ? revComp(rightOH) : '';
+        const rSeq = hasRightJ ? (spacerR + enz.seq + gapStr + rcRightOH + ra.seq) : ra.seq;
+        const rParts = hasRightJ
+          ? [
+              { cls: 'cl-seq-spacer', text: spacerR.toLowerCase() },
+              { cls: 'cl-seq-site', text: enz.seq },
+              ...(gapStr ? [{ cls: 'cl-seq-spacer', text: gapStr.toLowerCase() }] : []),
+              { cls: 'cl-seq-oh', text: rcRightOH },
+              { cls: 'cl-seq-anneal', text: ra.seq }
+            ]
+          : [{ cls: 'cl-seq-anneal', text: ra.seq }];
 
         designedPrimers.push({
           fragIdx: idx, role: 'F', name: `${cleanName}_${enz.name}_F`, fragName: f.name,
-          seq: fSeq,
-          parts: [
-            { cls: 'cl-seq-spacer', text: spacerF.toLowerCase() },
-            { cls: 'cl-seq-site', text: enz.seq },
-            ...(gapStr ? [{ cls: 'cl-seq-spacer', text: gapStr.toLowerCase() }] : []),
-            { cls: 'cl-seq-oh', text: leftOH },
-            { cls: 'cl-seq-anneal', text: fa.seq }
-          ],
+          seq: fSeq, parts: fParts,
           annealLen: fa.seq.length, annealTm: fa.tm,
           fullTm: calcPrimerTm(fSeq), gc: calcGcPct(fSeq), color: f.color
         });
         designedPrimers.push({
           fragIdx: idx, role: 'R', name: `${cleanName}_${enz.name}_R`, fragName: f.name,
-          seq: rSeq,
-          parts: [
-            { cls: 'cl-seq-spacer', text: spacerR.toLowerCase() },
-            { cls: 'cl-seq-site', text: enz.seq },
-            ...(gapStr ? [{ cls: 'cl-seq-spacer', text: gapStr.toLowerCase() }] : []),
-            { cls: 'cl-seq-oh', text: rcRightOH },
-            { cls: 'cl-seq-anneal', text: ra.seq }
-          ],
+          seq: rSeq, parts: rParts,
           annealLen: ra.seq.length, annealTm: ra.tm,
           fullTm: calcPrimerTm(rSeq), gc: calcGcPct(rSeq), color: f.color
         });
@@ -12602,12 +12857,20 @@
           detail: `${enz.name} fusion overhang: 5\u2032-${oh}-3\u2032 (non-palindromic, unique)`
         });
       });
+      if (isLinearOut) {
+        diagnostics.push({
+          level: 'ok',
+          title: `Linear Intermediate Output (${n} fragments, ${jCount} internal junction${jCount > 1 ? 's' : ''})`,
+          detail: `Outer 5\u2032 (${frags[0].name}) and 3\u2032 (${frags[n - 1].name}) primers omit closing Type IIS overhangs.`
+        });
+      }
     }
 
     return {
       ok: !ohError,
       method: 'goldengate',
       mode: 'design',
+      outputTopology: isLinearOut ? 'linear' : 'circular',
       enzyme: enz,
       overhangs: ohs,
       assembledSeq,
@@ -12623,7 +12886,9 @@
   // --- Golden Gate Assembly Engine: Test User Primers ---
   function runGoldenGateTest(frags) {
     const enz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme) || RE_ENZYMES.find(e => e.name === 'BsaI');
+    const isLinearOut = _cloningState.outputTopology === 'linear';
     const n = frags.length;
+    const jCount = isLinearOut ? n - 1 : n;
     const diagnostics = [];
     const cleavedParts = [];
     const testedPrimers = [];
@@ -12631,17 +12896,18 @@
 
     frags.forEach((f, idx) => {
       if (f.isDigest) {
-        if (!f.ggLeftOH || !f.ggRightOH) {
+        if (!f.ggRightOH || (!isLinearOut && !f.ggLeftOH)) {
           allPrepOk = false;
           diagnostics.push({ level: 'err', title: `Vector Digest Failed \u2014 ${f.name}`, detail: `No usable ${enz.name} sticky ends found on vector.` });
           cleavedParts.push(null);
           return;
         }
-        cleavedParts.push({ leftOH: f.ggLeftOH, rightOH: f.ggRightOH, coreSeq: f.coreSeq, fullSeq: f.ggLeftOH + f.coreSeq, frag: f });
+        const lOH = isLinearOut && idx === 0 ? '' : (f.ggLeftOH || '');
+        cleavedParts.push({ leftOH: lOH, rightOH: f.ggRightOH, coreSeq: f.coreSeq, fullSeq: lOH + f.coreSeq, frag: f });
         diagnostics.push({
           level: 'ok',
-          title: `Vector ${enz.name} Digest OK \u2014 ${f.name} (${(f.ggLeftOH.length + f.coreSeq.length).toLocaleString()} bp)`,
-          detail: `5\u2032 overhangs: [${f.ggLeftOH}] ... [${f.ggRightOH}]`
+          title: `Vector ${enz.name} Digest OK \u2014 ${f.name} (${(lOH.length + f.coreSeq.length).toLocaleString()} bp)`,
+          detail: `5\u2032 overhangs: [${lOH || '5\u2032 end'}] ... [${f.ggRightOH}]`
         });
         return;
       }
@@ -12676,6 +12942,27 @@
         fullTm: pcr.revBind.fullTm, gc: pcr.revBind.gc, color: f.color
       });
 
+      if (isLinearOut && (idx === 0 || idx === n - 1)) {
+        const outer = _cleaveOuterLinearTypeIIS(pcr.amplicon, enz, idx === 0 ? 'right' : 'left');
+        if (!outer) {
+          allPrepOk = false;
+          diagnostics.push({
+            level: 'err',
+            title: `${enz.name} Cleavage Failed \u2014 ${f.name}`,
+            detail: `Outer linear PCR amplicon (${pcr.amplicon.length} bp) requires a ${enz.name} (${enz.seq}) site on its internal junction end.`
+          });
+          cleavedParts.push(null);
+          return;
+        }
+        cleavedParts.push({ ...outer, frag: f, pcr });
+        diagnostics.push({
+          level: 'ok',
+          title: `PCR + ${enz.name} Digest OK \u2014 ${f.name} (${outer.fullSeq.length.toLocaleString()} bp)`,
+          detail: idx === 0 ? `Outer 5\u2032 end ... cleaved [${outer.rightOH}]` : `Cleaved [${outer.leftOH}] ... outer 3\u2032 end`
+        });
+        return;
+      }
+
       const ggFrags = digestWithTypeIIS(pcr.amplicon, enz, false);
       if (ggFrags.length === 0) {
         allPrepOk = false;
@@ -12704,14 +12991,14 @@
     });
 
     if (!allPrepOk) {
-      return { ok: false, method: 'goldengate', mode: 'test', enzyme: enz, diagnostics, primers: testedPrimers };
+      return { ok: false, method: 'goldengate', mode: 'test', outputTopology: isLinearOut ? 'linear' : 'circular', enzyme: enz, diagnostics, primers: testedPrimers };
     }
 
     // Verify sticky-end compatibility at every junction
     const junctions = [];
     const seenOH = new Set();
     let allMatch = true;
-    for (let j = 0; j < n; j++) {
+    for (let j = 0; j < jCount; j++) {
       const partA = cleavedParts[j];
       const partB = cleavedParts[(j + 1) % n];
       if (partA.rightOH !== partB.leftOH) {
@@ -12736,10 +13023,10 @@
     }
 
     if (!allMatch) {
-      return { ok: false, method: 'goldengate', mode: 'test', enzyme: enz, diagnostics, primers: testedPrimers };
+      return { ok: false, method: 'goldengate', mode: 'test', outputTopology: isLinearOut ? 'linear' : 'circular', enzyme: enz, diagnostics, primers: testedPrimers };
     }
 
-    // Ligate cleaved fragments into circular construct
+    // Ligate cleaved fragments into circular or linear construct
     let assembledSeq = '';
     const segments = [];
     const remappedFeatures = [];
@@ -12749,14 +13036,16 @@
       assembledSeq += cp.fullSeq; // leftOH + coreSeq
       const endPos = assembledSeq.length;
       segments.push({ name: cp.frag.name, color: cp.frag.color, start: startPos, end: endPos, length: cp.fullSeq.length, isVector: cp.frag.isVector });
-      junctionMarkers.push({
-        name: `${enz.name} ${cp.leftOH}`,
-        position: startPos,
-        color: '#d97706',
-        ...MARKER_DEFAULTS,
-        outerLabel: true, outerText: `GG:${cp.leftOH}`,
-        innerLabel: true, innerText: String(startPos)
-      });
+      if (!isLinearOut || idx > 0) {
+        junctionMarkers.push({
+          name: `${enz.name} ${cp.leftOH}`,
+          position: startPos,
+          color: '#d97706',
+          ...MARKER_DEFAULTS,
+          outerLabel: true, outerText: `GG:${cp.leftOH}`,
+          innerLabel: true, innerText: String(startPos)
+        });
+      }
       if (cp.frag.isVector) {
         cp.frag.features.forEach(feat => {
           const c = JSON.parse(JSON.stringify(feat));
@@ -12773,23 +13062,82 @@
     });
 
     return {
-      ok: true, method: 'goldengate', mode: 'test', enzyme: enz,
+      ok: true, method: 'goldengate', mode: 'test', outputTopology: isLinearOut ? 'linear' : 'circular', enzyme: enz,
       assembledSeq, segments, junctions, diagnostics,
       primers: testedPrimers, features: remappedFeatures, markers: junctionMarkers
     };
   }
 
-  // Render Assembled Construct Circular Preview SVG
+  // Render Assembled Construct Circular or Linear Preview SVG
   function _renderCloningAssemblySvg(result) {
     const W = 420, H = 420, mcx = 210, mcy = 210;
     clAssemblySvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const isLinearPreview = result
+      ? result.outputTopology === 'linear'
+      : ((_cloningState.method === 'hifi' || _cloningState.method === 'goldengate') && _cloningState.outputTopology === 'linear');
+
     if (!result || !result.ok || !result.assembledSeq) {
-      clAssemblySvg.innerHTML = `<circle cx="${mcx}" cy="${mcy}" r="115" fill="none" stroke="var(--border, #e2e8f0)" stroke-width="14" stroke-dasharray="6,6" opacity="0.6"/>
-        <text x="${mcx}" y="${mcy}" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">${result ? 'Assembly failed \u2014 see diagnostics' : 'Run assembly to preview'}</text>`;
+      if (isLinearPreview) {
+        clAssemblySvg.innerHTML = `<line x1="48" y1="${mcy}" x2="${W - 48}" y2="${mcy}" stroke="var(--border, #e2e8f0)" stroke-width="14" stroke-linecap="round" stroke-dasharray="8,8" opacity="0.65"/>
+          <text x="34" y="${mcy}" text-anchor="end" dominant-baseline="central" font-size="11" font-weight="700" fill="var(--text-muted, #94a3b8)" font-family="SF Mono, Consolas, monospace">5&prime;</text>
+          <text x="${W - 34}" y="${mcy}" text-anchor="start" dominant-baseline="central" font-size="11" font-weight="700" fill="var(--text-muted, #94a3b8)" font-family="SF Mono, Consolas, monospace">3&prime;</text>
+          <text x="${mcx}" y="${mcy - 28}" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">${result ? 'Assembly failed \u2014 see diagnostics' : 'Run assembly to preview linear fragment'}</text>`;
+      } else {
+        clAssemblySvg.innerHTML = `<circle cx="${mcx}" cy="${mcy}" r="115" fill="none" stroke="var(--border, #e2e8f0)" stroke-width="14" stroke-dasharray="6,6" opacity="0.6"/>
+          <text x="${mcx}" y="${mcy}" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">${result ? 'Assembly failed \u2014 see diagnostics' : 'Run assembly to preview'}</text>`;
+      }
       return;
     }
 
     const total = result.assembledSeq.length;
+    const prodName = (clProductName.value || (isLinearPreview ? 'Linear Fragment' : 'Assembled Plasmid')).trim();
+    const methodLbl = result.method === 'goldengate' ? `Golden Gate (${result.enzyme.name})`
+      : result.method === 'restriction' ? 'Restriction Cloning'
+      : result.method === 'sdm' ? `Mutagenesis (${result.sdmStrategy === 'quikchange' ? 'QuikChange' : 'Q5'})`
+      : 'NEB HiFi / Gibson';
+
+    // --- Linear Assembly Preview ---
+    if (isLinearPreview) {
+      const padL = 42, padR = 42, barW = W - padL - padR;
+      const barY = 204, barH = 26;
+      const col = result.method === 'goldengate' ? '#d97706' : '#4f46e5';
+      let svg = `<text x="${mcx}" y="72" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="700" fill="var(--text-primary, #1e293b)" font-family="Inter, sans-serif">${escHtml(prodName.length > 28 ? prodName.slice(0, 27) + '\u2026' : prodName)}</text>`;
+      svg += `<text x="${mcx}" y="94" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="var(--text-secondary, #64748b)" font-family="Inter, sans-serif">${total.toLocaleString()} bp \u00b7 Linear Intermediate</text>`;
+      svg += `<text x="${mcx}" y="112" text-anchor="middle" dominant-baseline="central" font-size="10" fill="var(--text-muted, #6b7584)" font-family="Inter, sans-serif">${escHtml(methodLbl)}</text>`;
+      svg += `<rect x="${padL}" y="${barY}" width="${barW}" height="${barH}" rx="6" fill="var(--border, #e2e8f0)" opacity="0.35"/>`;
+      svg += `<text x="${padL - 8}" y="${barY + barH / 2}" text-anchor="end" dominant-baseline="central" font-size="11" font-weight="700" fill="var(--accent, #6366f1)" font-family="SF Mono, Consolas, monospace">5&prime;</text>`;
+      svg += `<text x="${padL + barW + 8}" y="${barY + barH / 2}" text-anchor="start" dominant-baseline="central" font-size="11" font-weight="700" fill="var(--accent, #6366f1)" font-family="SF Mono, Consolas, monospace">3&prime;</text>`;
+
+      result.segments.forEach((seg, idx) => {
+        const x1 = padL + ((seg.start - 1) / total) * barW;
+        const sw = Math.max(4, (seg.length / total) * barW);
+        const gap = idx > 0 ? 1.5 : 0;
+        svg += `<rect x="${(x1 + gap).toFixed(1)}" y="${barY}" width="${Math.max(2, sw - gap).toFixed(1)}" height="${barH}" rx="4" fill="${seg.color}" opacity="${seg.isVector ? 0.78 : 0.94}"><title>${escHtml(seg.name)} (${seg.length.toLocaleString()} bp)</title></rect>`;
+        const midX = x1 + sw / 2;
+        const lblY = idx % 2 === 0 ? barY + barH + 22 : barY + barH + 40;
+        const shortName = seg.name.length > 16 ? seg.name.slice(0, 15) + '\u2026' : seg.name;
+        svg += `<line x1="${midX.toFixed(1)}" y1="${barY + barH + 2}" x2="${midX.toFixed(1)}" y2="${lblY - 8}" stroke="${seg.color}" stroke-width="1" opacity="0.5"/>`;
+        svg += `<text x="${midX.toFixed(1)}" y="${lblY}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-weight="700" fill="${seg.color}" font-family="Inter, sans-serif">${escHtml(shortName)}</text>`;
+        svg += `<text x="${midX.toFixed(1)}" y="${lblY + 12}" text-anchor="middle" dominant-baseline="central" font-size="8.5" fill="var(--text-muted, #64748b)" font-family="SF Mono, Consolas, monospace">${seg.length.toLocaleString()} bp</text>`;
+      });
+
+      // Internal junction markers above bar
+      for (let idx = 1; idx < result.segments.length; idx++) {
+        const seg = result.segments[idx];
+        const jx = padL + ((seg.start - 1) / total) * barW;
+        const jInfo = result.junctions[idx - 1];
+        const topY = idx % 2 === 1 ? barY - 24 : barY - 42;
+        svg += `<line x1="${jx.toFixed(1)}" y1="${barY - 4}" x2="${jx.toFixed(1)}" y2="${barY + barH + 4}" stroke="${col}" stroke-width="2" stroke-linecap="round"/>`;
+        svg += `<line x1="${jx.toFixed(1)}" y1="${barY - 4}" x2="${jx.toFixed(1)}" y2="${topY + 8}" stroke="${col}" stroke-width="1" opacity="0.65"/>`;
+        svg += `<text x="${jx.toFixed(1)}" y="${topY}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-weight="700" fill="${col}" font-family="SF Mono, Consolas, monospace">${escHtml(`J${idx}: ${jInfo ? jInfo.badge : ''}`)}</text>`;
+      }
+
+      svg += `<text x="${padL}" y="${barY + barH + 86}" text-anchor="start" font-size="9" fill="var(--text-muted, #94a3b8)" font-family="SF Mono, Consolas, monospace">1 bp</text>`;
+      svg += `<text x="${padL + barW}" y="${barY + barH + 86}" text-anchor="end" font-size="9" fill="var(--text-muted, #94a3b8)" font-family="SF Mono, Consolas, monospace">${total.toLocaleString()} bp</text>`;
+      clAssemblySvg.innerHTML = svg;
+      return;
+    }
+
     const rMid = 122, w = 18;
     const rIn = rMid - w / 2, rOut = rMid + w / 2;
     let svg = `<circle cx="${mcx}" cy="${mcy}" r="${rMid}" fill="none" stroke="var(--border, #e2e8f0)" stroke-width="${w}" opacity="0.35"/>`;
@@ -12833,11 +13181,6 @@
     rightLbls.forEach(it => drawJLbl(it, true));
     leftLbls.forEach(it => drawJLbl(it, false));
 
-    const prodName = (clProductName.value || 'Assembled Plasmid').trim();
-    const methodLbl = result.method === 'goldengate' ? `Golden Gate (${result.enzyme.name})`
-      : result.method === 'restriction' ? 'Restriction Cloning'
-      : result.method === 'sdm' ? `Mutagenesis (${result.sdmStrategy === 'quikchange' ? 'QuikChange' : 'Q5'})`
-      : 'NEB HiFi / Gibson';
     svg += `<text x="${mcx}" y="${mcy - 14}" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="700" fill="var(--text-primary, #1e293b)" font-family="Inter, sans-serif">${escHtml(prodName.length > 20 ? prodName.slice(0, 19) + '\u2026' : prodName)}</text>`;
     svg += `<text x="${mcx}" y="${mcy + 5}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="var(--text-secondary, #64748b)" font-family="Inter, sans-serif">${total.toLocaleString()} bp</text>`;
     svg += `<text x="${mcx}" y="${mcy + 22}" text-anchor="middle" dominant-baseline="central" font-size="10" fill="var(--text-muted, #6b7584)" font-family="Inter, sans-serif">${escHtml(methodLbl)}</text>`;
@@ -12965,8 +13308,9 @@
     const iE2 = RE_ENZYMES.find(e => e.name === (_cloningState.reInsEnz2 || e2.name)) || e2;
 
     // 1. Validate vector cuts
-    const vSites1 = findCutSites(e1, vSeq, true);
-    const vSites2 = e2.name === e1.name ? vSites1 : findCutSites(e2, vSeq, true);
+    const vCirc = vTab ? vTab.circular : true;
+    const vSites1 = findCutSites(e1, vSeq, vCirc);
+    const vSites2 = e2.name === e1.name ? vSites1 : findCutSites(e2, vSeq, vCirc);
     if (vSites1.length === 0) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: `${e1.name} Does Not Cut Vector`, detail: `Vector "${vName}" has 0 ${e1.name} (${e1.seq}) sites.` }], primers: [] };
     if (vSites2.length === 0) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: `${e2.name} Does Not Cut Vector`, detail: `Vector "${vName}" has 0 ${e2.name} (${e2.seq}) sites.` }], primers: [] };
     if (vSites1.length > 1) diagnostics.push({ level: 'warn', title: `Multiple ${e1.name} Sites in Vector`, detail: `${vName} has ${vSites1.length} ${e1.name} sites; keeping largest digested backbone.` });
@@ -12981,7 +13325,7 @@
 
     // 3. Digest vector & extract backbone between e2 (upstream/left of backbone start) and e1 (right/end of backbone)
     const vEnzNames = e1.name === e2.name ? [e1.name] : [e1.name, e2.name];
-    const vDig = computeRestrictionDigest(vSeq, vEnzNames, true, { dam: false, dcm: false, cpg: false });
+    const vDig = computeRestrictionDigest(vSeq, vEnzNames, vCirc, { dam: false, dcm: false, cpg: false });
     if (!vDig.fragments.length) return { ok: false, method: 'restriction', diagnostics: [{ level: 'err', title: 'Vector Digest Failed', detail: 'Could not cleave vector.' }], primers: [] };
     const backboneFrag = [...vDig.fragments].sort((a, b) => b.length - a.length)[0];
     const backboneSeq = backboneFrag.seq;
@@ -13242,6 +13586,7 @@
       { name: editLabel.slice(0, 28), position: mutPos0 + 1, color: '#ec4899', ...MARKER_DEFAULTS, outerText: editLabel.slice(0, 28), innerText: String(mutPos0 + 1) }
     ];
 
+    const isTplCirc = vTab ? vTab.circular : true;
     const segments = [
       { name: tplName, start: 1, end: assembledSeq.length, length: assembledSeq.length, isVector: true, color: CLONING_COLORS[0] }
     ];
@@ -13249,6 +13594,7 @@
 
     return {
       ok: true, method: 'sdm', mode: 'design', sdmStrategy: sdm.strategy,
+      outputTopology: isTplCirc ? 'circular' : 'linear',
       assembledSeq, segments, junctions, diagnostics,
       primers: primersOut, features: remappedFeatures, markers: remappedMarkers
     };
@@ -13264,14 +13610,23 @@
     const isSDM = method === 'sdm';
     const v = _cloningState.vector;
 
-    // Show/hide mode toggle & Add Insert button appropriately + update action labels
+    // Show/hide mode toggle, output topology selector & Add Insert button appropriately + update action labels
     const modeToggle = $('cloning-mode-toggle');
     if (modeToggle) modeToggle.style.display = (isRE || isSDM) ? 'none' : '';
+    const outTopoWrap = $('cl-output-topo-wrap');
+    if (outTopoWrap) outTopoWrap.style.display = (isRE || isSDM) ? 'none' : '';
+    const outTopoSel = $('cl-output-topo');
+    if (outTopoSel) outTopoSel.value = _cloningState.outputTopology || 'circular';
     const addInsBtn = $('cl-add-insert-btn');
     if (addInsBtn) addInsBtn.style.display = (isRE || isSDM) ? 'none' : '';
     const runBtn = $('cl-run-btn');
     if (runBtn) runBtn.textContent = isSDM ? 'Design Mutagenesis' : isRE ? 'Run Ligation' : 'Run Assembly';
-    if (clOpenProductBtn) clOpenProductBtn.textContent = isSDM ? 'Open Mutated Plasmid in New Tab' : 'Open Assembled Plasmid in New Tab';
+    const isLinOutLabel = (method === 'hifi' || method === 'goldengate') && _cloningState.outputTopology === 'linear';
+    if (clOpenProductBtn) {
+      clOpenProductBtn.textContent = isSDM
+        ? 'Open Mutated Sequence in New Tab'
+        : isLinOutLabel ? 'Open Linear Fragment in New Tab' : 'Open Assembled Plasmid in New Tab';
+    }
 
     // Ensure tabIdx points to a valid tab if source === 'tab'
     if (v.source === 'tab' && tabs.length > 0 && !tabs.some(t => t.idx === v.tabIdx)) {
@@ -13279,6 +13634,8 @@
     }
     const vTab = tabs.find(t => t.idx === v.tabIdx) || null;
     const vSeq = v.source === 'tab' ? (vTab ? vTab.seq : '') : cleanDnaSeq(v.pasteSeq);
+    const vIsLinearTab = v.source === 'tab' && vTab && !vTab.circular;
+    const tabOptLabel = t => `${escHtml(t.name)} (${t.seq.length.toLocaleString()} bp${t.circular ? '' : ', Linear'})`;
 
     // --- SDM Builder View ---
     if (isSDM) {
@@ -13419,7 +13776,7 @@
     let firstSingleCutter = '';
     if (vSeq.length > 0) {
       RE_ENZYMES.forEach(e => {
-        const sites = findCutSites(e, vSeq, true);
+        const sites = findCutSites(e, vSeq, !vIsLinearTab);
         if (sites.length > 0 && sites.length <= 4) {
           if (sites.length === 1 && !firstSingleCutter) firstSingleCutter = e.name;
           vEnzOpts += `<option value="${escHtml(e.name)}">${escHtml(e.name)} (${sites.length} cut${sites.length > 1 ? 's' : ''})</option>`;
@@ -13435,40 +13792,42 @@
       return '<option value="">Pick saved\u2026</option>' + list.map((p, i) => `<option value="${i}">${escHtml(p.name)} (${cleanDnaSeq(p.seq).length} nt)</option>`).join('');
     };
 
+    const isLinOutMode = _cloningState.outputTopology === 'linear';
     let html = `<div class="cl-frag-card is-vector" data-card="vector">
       <div class="cl-frag-head">
-        <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:${CLONING_COLORS[0]}"></span>Vector Backbone</span>
-        <span class="cl-frag-hint">${vSeq.length ? vSeq.length.toLocaleString() + ' bp' : 'No sequence'}</span>
+        <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:${CLONING_COLORS[0]}"></span>${isLinOutMode || vIsLinearTab ? 'Backbone / Fragment 1' : 'Vector Backbone'}</span>
+        <span class="cl-frag-hint">${vSeq.length ? vSeq.length.toLocaleString() + ' bp' + (vIsLinearTab ? ' \u00b7 Linear' : '') : 'No sequence'}</span>
       </div>
       <div class="cl-frag-row">
         <div>
           <label>Source</label>
           <select id="cl-v-source">
-            <option value="tab" ${v.source === 'tab' ? 'selected' : ''} ${tabs.length === 0 ? 'disabled' : ''}>Open plasmid tab</option>
+            <option value="tab" ${v.source === 'tab' ? 'selected' : ''} ${tabs.length === 0 ? 'disabled' : ''}>Open tab</option>
             <option value="paste" ${v.source === 'paste' ? 'selected' : ''}>Paste DNA sequence</option>
           </select>
         </div>
         ${v.source === 'tab' ? `<div>
-          <label>Plasmid</label>
-          <select id="cl-v-tab">${tabs.map(t => `<option value="${t.idx}" ${t.idx === v.tabIdx ? 'selected' : ''}>${escHtml(t.name)} (${t.seq.length.toLocaleString()} bp)</option>`).join('')}</select>
+          <label>Sequence</label>
+          <select id="cl-v-tab">${tabs.map(t => `<option value="${t.idx}" ${t.idx === v.tabIdx ? 'selected' : ''}>${tabOptLabel(t)}</option>`).join('')}</select>
         </div>` : `<div>
           <label>Name</label>
           <input type="text" id="cl-v-pname" value="${escHtml(v.pasteName)}" maxlength="40">
         </div>`}
       </div>
-      ${v.source === 'paste' ? `<div><label>Vector Sequence (5&prime;&rarr;3&prime;)</label><textarea id="cl-v-pseq" rows="2" placeholder="Paste circular vector sequence...">${escHtml(v.pasteSeq)}</textarea></div>` : ''}
+      ${v.source === 'paste' ? `<div><label>Backbone / Fragment 1 Sequence (5&prime;&rarr;3&prime;)</label><textarea id="cl-v-pseq" rows="2" placeholder="Paste circular vector or linear DNA fragment...">${escHtml(v.pasteSeq)}</textarea></div>` : ''}
       <div class="cl-frag-row">
         <div>
-          <label>Linearization</label>
+          <label>Preparation</label>
           <select id="cl-v-lin">
             <option value="pcr" ${v.linMethod === 'pcr' ? 'selected' : ''}>PCR Amplification</option>
+            <option value="linear" ${v.linMethod === 'linear' ? 'selected' : ''}>Already Linear (PCR / Fragment)</option>
             <option value="digest" ${v.linMethod === 'digest' ? 'selected' : ''}>${isGG ? `Type IIS Digest (${_cloningState.ggEnzyme})` : 'Restriction Digest'}</option>
           </select>
         </div>
         ${v.linMethod === 'pcr' && !isTest ? `
-          <div><label>Insert at pos (bp)</label><input type="number" id="cl-v-pos" min="1" max="${Math.max(1, vSeq.length)}" value="${v.insertPos}"></div>
-          <div><label>Delete end <span style="font-weight:400">(0=none)</span></label><input type="number" id="cl-v-del" min="0" max="${Math.max(1, vSeq.length)}" value="${v.deleteEnd}"></div>
-        ` : v.linMethod === 'digest' && !isGG ? `
+          <div><label>${vIsLinearTab ? 'Start (bp)' : 'Insert at pos (bp)'}</label><input type="number" id="cl-v-pos" min="1" max="${Math.max(1, vSeq.length)}" value="${v.insertPos}"></div>
+          <div><label>${vIsLinearTab ? 'End (0=full)' : 'Delete end'} <span style="font-weight:400">${vIsLinearTab ? '' : '(0=none)'}</span></label><input type="number" id="cl-v-del" min="0" max="${Math.max(1, vSeq.length)}" value="${v.deleteEnd}"></div>
+        ` : v.linMethod === 'linear' ? `<div class="cl-frag-hint" style="padding-top:12px">${isGG ? `Uses existing linear fragment with flanking ${escHtml(_cloningState.ggEnzyme)} sites` : 'Uses linear fragment directly (no backbone PCR primers; overlaps added to adjacent insert primers)'}</div>` : v.linMethod === 'digest' && !isGG ? `
           <div><label>Enzyme 1</label><select id="cl-v-enz1">${vEnzOpts}</select></div>
           <div><label>Enzyme 2 (opt.)</label><select id="cl-v-enz2">${vEnzOpts}</select></div>
         ` : v.linMethod === 'digest' && isGG ? `<div class="cl-frag-hint" style="padding-top:12px">Digests vector with <strong>${escHtml(_cloningState.ggEnzyme)}</strong> &amp; keeps largest site-free backbone</div>` : ''}
@@ -13527,8 +13886,8 @@
         ` : `
           <div class="cl-frag-row">
             <div>
-              <label>Source Plasmid</label>
-              <select class="cl-i-tab" data-i="${idx}">${tabs.map(t => `<option value="${t.idx}" ${t.idx === ins.tabIdx ? 'selected' : ''}>${escHtml(t.name)} (${t.seq.length.toLocaleString()} bp)</option>`).join('')}</select>
+              <label>Source Tab</label>
+              <select class="cl-i-tab" data-i="${idx}">${tabs.map(t => `<option value="${t.idx}" ${t.idx === ins.tabIdx ? 'selected' : ''}>${tabOptLabel(t)}</option>`).join('')}</select>
             </div>
             <div>
               <label>Region</label>
@@ -13583,13 +13942,15 @@
     if (!show) return;
     const enz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme) || RE_ENZYMES.find(e => e.name === 'BsaI');
     const ohLen = Math.abs((enz.cut3 != null ? enz.cut3 : enz.seq.length - enz.cut) - enz.cut);
+    const isLinearOut = _cloningState.outputTopology === 'linear';
     const res = _resolveCloningFragments();
     const n = 1 + _cloningState.inserts.length;
-    const ohs = res.frags ? _pickGoldenGateOverhangs(res.frags, ohLen) : (ohLen === 3 ? GG_OVERHANGS_3 : GG_OVERHANGS_4).slice(0, n);
-    const vecLocked = res.frags && res.frags[0].isDigest && res.frags[0].ggLeftOH && res.frags[0].ggRightOH;
+    const jCount = isLinearOut ? Math.max(1, n - 1) : n;
+    const ohs = res.frags ? _pickGoldenGateOverhangs(res.frags, ohLen, isLinearOut) : (ohLen === 3 ? GG_OVERHANGS_3 : GG_OVERHANGS_4).slice(0, jCount);
+    const vecLocked = res.frags && res.frags[0].isDigest && res.frags[0].ggRightOH;
 
     clGgOhGrid.innerHTML = ohs.map((oh, j) => {
-      const locked = vecLocked && (j === 0 || j === n - 1);
+      const locked = vecLocked && (j === 0 || (!isLinearOut && res.frags[0].ggLeftOH && j === jCount - 1));
       return `<label class="cl-gg-oh-item" title="${locked ? 'Fixed by digested vector backbone overhang' : `Junction ${j + 1} top-strand 5'->3' overhang`}">
         <span>J${j + 1}</span>
         <input type="text" class="cl-gg-oh-in" data-j="${j}" value="${escHtml(oh)}" maxlength="${ohLen}" ${locked ? 'disabled' : ''}>
@@ -13622,6 +13983,7 @@
     }
     _renderCloningResults(result);
     _renderGgOverhangInputs();
+    if (typeof renderCloningTab === 'function') renderCloningTab();
     clCopyDesignedBtn.style.display = (_cloningState.method === 'hifi' || _cloningState.method === 'goldengate') && _cloningState.mode === 'test' && _cloningState.lastDesignedPrimers ? '' : 'none';
   }
 
@@ -13629,15 +13991,17 @@
     const res = _cloningState.lastResult;
     if (!res || !res.ok || !res.assembledSeq) return;
     if (projects.length >= MAX_TABS) {
-      showConfirm(`Maximum of ${MAX_TABS} plasmids can be open at once. Close a tab first.`, null);
+      showConfirm(`Maximum of ${MAX_TABS} sequences can be open at once. Close a tab first.`, null);
       return;
     }
-    const prodName = (clProductName.value || `${res.segments[0]?.name || 'Plasmid'}_assembled`).trim().slice(0, 80);
-    const stateObj = getBlankState(prodName, String(res.assembledSeq.length));
+    const isLinOut = res.outputTopology === 'linear';
+    const prodName = (clProductName.value || `${res.segments[0]?.name || 'Construct'}_${isLinOut ? 'linear' : 'assembled'}`).trim().slice(0, 80);
+    const stateObj = getBlankState(prodName, String(res.assembledSeq.length), isLinOut ? 'linear' : 'circular');
     stateObj.inputMode = 'sequence';
     stateObj.seqInput = res.assembledSeq;
     stateObj.seqLength = String(res.assembledSeq.length);
-    stateObj.viewMode = 'circular';
+    stateObj.topology = isLinOut ? 'linear' : 'circular';
+    stateObj.viewMode = isLinOut ? 'linear' : 'circular';
     stateObj.features = res.features || [];
     stateObj.markers = res.markers || [];
     stateObj.primers = (res.primers || []).map(p => ({
@@ -13645,29 +14009,65 @@
     }));
     const methodNames = { hifi: 'NEB HiFi / Gibson', goldengate: `Golden Gate (${res.enzyme?.name || 'Type IIS'})`, restriction: 'Restriction Cloning', sdm: `Mutagenesis (${res.sdmStrategy || 'Q5'})` };
     const segDesc = (res.segments || []).map(s => s.name).join(' + ');
-    stateObj.historyLog = [{ date: new Date().toISOString().slice(0, 16).replace('T', ' '), action: `${methodNames[res.method] || 'Cloned'}: ${segDesc} (${res.assembledSeq.length.toLocaleString()} bp)` }];
+    stateObj.historyLog = [{ date: new Date().toISOString().slice(0, 16).replace('T', ' '), action: `${methodNames[res.method] || 'Cloned'}${isLinOut ? ' [Linear]' : ''}: ${segDesc} (${res.assembledSeq.length.toLocaleString()} bp)` }];
 
     const proj = addProject(JSON.stringify(stateObj), true);
     if (proj) {
       closeCloningModal();
-      showToast(`Opened assembled plasmid "${prodName}" (${res.assembledSeq.length.toLocaleString()} bp) in new tab`, 'success');
+      showToast(`Opened ${isLinOut ? 'linear fragment' : 'assembled plasmid'} "${prodName}" (${res.assembledSeq.length.toLocaleString()} bp) in new tab`, 'success');
     }
   }
 
-  function openCloningModal() {
+  function _syncCloningMethodUI() {
+    $('cloning-method-toggle')?.querySelectorAll('button').forEach(b => {
+      const act = b.dataset.method === _cloningState.method;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
+    $('cloning-mode-toggle')?.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === _cloningState.mode);
+    });
+    if ($('cloning-hifi-params')) $('cloning-hifi-params').style.display = _cloningState.method === 'hifi' ? '' : 'none';
+    if ($('cloning-gg-params')) $('cloning-gg-params').style.display = _cloningState.method === 'goldengate' ? '' : 'none';
+    if ($('cloning-re-params')) $('cloning-re-params').style.display = _cloningState.method === 'restriction' ? '' : 'none';
+    if ($('cloning-sdm-params')) $('cloning-sdm-params').style.display = _cloningState.method === 'sdm' ? '' : 'none';
+    if ($('cl-output-topo')) $('cl-output-topo').value = _cloningState.outputTopology || 'circular';
+  }
+
+  function openCloningModal(initialMethod, initialMode) {
     closeAllPopovers();
+    if (typeof initialMethod === 'string' && ['hifi', 'goldengate', 'restriction', 'sdm'].includes(initialMethod)) {
+      if (_cloningState.method !== initialMethod) {
+        _cloningState.method = initialMethod;
+        _cloningState.lastResult = null;
+        _cloningState.lastDesignedPrimers = null;
+      }
+    }
+    if (typeof initialMode === 'string' && (initialMode === 'design' || initialMode === 'test')) {
+      _cloningState.mode = initialMode;
+    }
     const tabs = _getOpenTabsWithSeq();
     if (tabs.length > 0) {
       const activeTab = tabs.find(t => t.idx === activeProjectIdx) || tabs[0];
       _cloningState.vector.source = 'tab';
       _cloningState.vector.tabIdx = activeTab.idx;
-      _cloningState.vector.insertPos = Math.min(397, activeTab.seq.length);
+      if (!activeTab.circular) {
+        _cloningState.vector.insertPos = 1;
+        _cloningState.vector.deleteEnd = 0;
+        if (_cloningState.method === 'hifi' && _cloningState.vector.linMethod === 'digest') {
+          _cloningState.vector.linMethod = 'linear';
+        }
+      } else {
+        _cloningState.vector.insertPos = Math.min(397, activeTab.seq.length);
+        if (_cloningState.vector.linMethod === 'linear') _cloningState.vector.linMethod = 'pcr';
+      }
       if (!clProductName.value.trim()) {
         clProductName.value = `${activeTab.name}_cloned`.slice(0, 60);
       }
     } else {
       _cloningState.vector.source = 'paste';
     }
+    _syncCloningMethodUI();
     _renderCloningBuilder();
     _renderCloningResults(_cloningState.lastResult);
     cloningModal.classList.add('open');
@@ -13677,9 +14077,63 @@
     closeModal(cloningModal);
   }
 
+  // --- Dedicated Cloning Sidebar Tab Renderer & Events ---
+  function renderCloningTab() {
+    const ctxEl = $('cloning-tab-context');
+    if (ctxEl) {
+      const name = ($plasmidName?.value || 'Untitled').trim();
+      const len = getLength();
+      const seqLen = getSequence().length;
+      const circ = isPlasmidCircular();
+      ctxEl.innerHTML = `<div class="cl-ctx-main">
+        <span class="cl-ctx-name">${escHtml(name)}</span>
+        <span class="cl-ctx-meta">${len.toLocaleString()} bp${seqLen > 0 ? ' \u00b7 sequence ready' : ' \u00b7 no DNA sequence'}</span>
+      </div>
+      <span class="topo-pill ${circ ? 'circular' : 'linear'}">${circ ? 'Circular' : 'Linear'}</span>`;
+    }
+    const lastEl = $('cloning-tab-last-run');
+    if (lastEl) {
+      const res = _cloningState.lastResult;
+      if (!res) {
+        lastEl.style.display = 'none';
+        lastEl.innerHTML = '';
+      } else {
+        lastEl.style.display = '';
+        const methodNames = { hifi: 'NEB HiFi / Gibson', goldengate: `Golden Gate (${res.enzyme?.name || 'Type IIS'})`, restriction: 'Restriction Cloning', sdm: `Mutagenesis (${res.sdmStrategy || 'Q5'})` };
+        const prodName = (clProductName?.value || res.segments?.[0]?.name || 'Construct').trim();
+        const topoLbl = res.outputTopology === 'linear' ? 'Linear' : 'Circular';
+        const pCnt = (res.primers || []).length;
+        lastEl.innerHTML = `<h3>Last Assembly</h3>
+          <div class="cloning-tab-last-card">
+            <div class="cl-last-head">
+              <span class="cl-last-title">${escHtml(prodName)}</span>
+              <span class="cloning-result-badge ${res.ok ? 'ok' : 'err'}">${res.ok ? 'Valid' : 'Failed'}</span>
+            </div>
+            <div class="cl-last-meta">${escHtml(methodNames[res.method] || 'Cloning')}${res.ok && res.assembledSeq ? ` \u00b7 ${res.assembledSeq.length.toLocaleString()} bp \u00b7 ${topoLbl}` : ''}${pCnt > 0 ? ` \u00b7 ${pCnt} primer${pCnt === 1 ? '' : 's'}` : ''}</div>
+            <div class="cl-last-actions">
+              <button type="button" class="btn-sm btn-secondary" id="cl-tab-reopen">Inspect</button>
+              ${res.ok ? '<button type="button" class="btn-sm btn-primary" id="cl-tab-open-new">Open Tab</button>' : ''}
+            </div>
+          </div>`;
+        $('cl-tab-reopen')?.addEventListener('click', () => openCloningModal());
+        $('cl-tab-open-new')?.addEventListener('click', openAssembledPlasmidInNewTab);
+      }
+    }
+  }
+
+  // Wire dedicated Cloning sidebar tab buttons
+  document.querySelectorAll('.cloning-method-card[data-cl-launch]').forEach(btn => {
+    btn.addEventListener('click', () => openCloningModal(btn.dataset.clLaunch, 'design'));
+  });
+  $('cl-tab-open-design')?.addEventListener('click', () => openCloningModal(null, 'design'));
+  $('cl-tab-open-test')?.addEventListener('click', () => {
+    const m = (_cloningState.method === 'hifi' || _cloningState.method === 'goldengate') ? _cloningState.method : 'hifi';
+    openCloningModal(m, 'test');
+  });
+  $('cl-tab-open-codon')?.addEventListener('click', () => { if (typeof openCodonModal === 'function') openCodonModal(); });
+  $('cl-tab-open-sanger')?.addEventListener('click', () => { if (typeof openSangerModal === 'function') openSangerModal(); });
+
   // --- Wire Cloning Studio Events ---
-  $('toolbar-cloning')?.addEventListener('click', openCloningModal);
-  $('open-cloning-from-primers')?.addEventListener('click', openCloningModal);
   $('cloning-close')?.addEventListener('click', closeCloningModal);
   cloningModal?.addEventListener('click', e => { if (e.target === cloningModal) closeCloningModal(); });
   document.addEventListener('keydown', e => {
@@ -13732,6 +14186,14 @@
   });
   $('cl-gg-tm')?.addEventListener('change', e => { _cloningState.ggTm = parseFloat(e.target.value) || 60; });
   $('cl-gg-spacer')?.addEventListener('change', e => { _cloningState.ggSpacerLen = parseInt(e.target.value) || 6; });
+  $('cl-output-topo')?.addEventListener('change', e => {
+    _cloningState.outputTopology = e.target.value === 'linear' ? 'linear' : 'circular';
+    _cloningState.ggCustomOh = [];
+    _cloningState.lastResult = null;
+    _cloningState.lastDesignedPrimers = null;
+    _renderCloningBuilder();
+    _renderCloningResults(null);
+  });
 
   // Add Insert button
   $('cl-add-insert-btn')?.addEventListener('click', () => {
@@ -13751,7 +14213,18 @@
     const t = e.target;
     const v = _cloningState.vector;
     if (t.id === 'cl-v-source') { v.source = t.value; _renderCloningBuilder(); return; }
-    if (t.id === 'cl-v-tab') { v.tabIdx = parseInt(t.value); _renderCloningBuilder(); return; }
+    if (t.id === 'cl-v-tab') {
+      v.tabIdx = parseInt(t.value);
+      const picked = _getOpenTabsWithSeq().find(x => x.idx === v.tabIdx);
+      if (picked && !picked.circular) {
+        v.insertPos = 1; v.deleteEnd = 0;
+        if (_cloningState.method === 'hifi') v.linMethod = 'linear';
+      } else if (picked && picked.circular && v.linMethod === 'linear') {
+        v.linMethod = 'pcr';
+      }
+      _renderCloningBuilder();
+      return;
+    }
     if (t.id === 'cl-v-lin') { v.linMethod = t.value; _renderCloningBuilder(); return; }
     if (t.id === 'cl-v-pos') { v.insertPos = parseInt(t.value) || 1; return; }
     if (t.id === 'cl-v-del') { v.deleteEnd = parseInt(t.value) || 0; return; }
@@ -14334,8 +14807,9 @@
     // Precompute existing plasmid cut counts for uniqueness badge
     const plasmidCutCounts = {};
     if (fullPlasmidSeq && fullPlasmidSeq.length > 0) {
+      const isCirc = isPlasmidCircular();
       RE_ENZYMES.forEach(e => {
-        plasmidCutCounts[e.name] = findCutSites(e, fullPlasmidSeq, viewMode !== 'linear').length;
+        plasmidCutCounts[e.name] = findCutSites(e, fullPlasmidSeq, isCirc).length;
       });
     }
 
@@ -14973,12 +15447,13 @@
 
   function _prepareSeqViewCaches(seq) {
     const n = seq.length;
+    const isCirc = isPlasmidCircular();
     // Unique RE cutters + user RE markers
     const reHits = [];
     const seenRe = new Set();
     RE_ENZYMES.forEach(e => {
       if (e.seq.length < 6) return;
-      const sites = findCutSites(e, seq, true);
+      const sites = findCutSites(e, seq, isCirc);
       if (sites.length === 1) {
         const key = `${e.name}:${sites[0]}`;
         if (!seenRe.has(key)) { seenRe.add(key); reHits.push({ name: e.name, pos: sites[0], seq: e.seq }); }
@@ -14997,7 +15472,7 @@
     if (showPrimersOnMap && primers.length > 0) {
       primers.forEach((p, pIdx) => {
         if (p.visible === false || !p.seq) return;
-        findPrimerBindings(p.seq, seq, true, 12).forEach(b => {
+        findPrimerBindings(p.seq, seq, isCirc, 12).forEach(b => {
           pHits.push({ pIdx, name: p.name, color: p.color || '#7c3aed', bind: b });
         });
       });
@@ -15191,7 +15666,7 @@
     if (forceRebuildCaches || _seqViewState._cachedSeq !== seq) {
       _prepareSeqViewCaches(seq);
       if (_seqViewState.searchQuery) {
-        _seqViewState.matches = searchSequenceMotif(_seqViewState.searchQuery, _seqViewState.searchMode, seq, true);
+        _seqViewState.matches = searchSequenceMotif(_seqViewState.searchQuery, _seqViewState.searchMode, seq, isPlasmidCircular());
         if (_seqViewState.activeMatchIdx >= _seqViewState.matches.length) {
           _seqViewState.activeMatchIdx = _seqViewState.matches.length > 0 ? 0 : -1;
         }
@@ -15254,7 +15729,7 @@
       _renderSequenceView(false);
       return;
     }
-    _seqViewState.matches = searchSequenceMotif(_seqViewState.searchQuery, _seqViewState.searchMode, seq, true);
+    _seqViewState.matches = searchSequenceMotif(_seqViewState.searchQuery, _seqViewState.searchMode, seq, isPlasmidCircular());
     _seqViewState.activeMatchIdx = _seqViewState.matches.length > 0 ? 0 : -1;
     if ($seqSearchCount) {
       $seqSearchCount.textContent = _seqViewState.matches.length > 0
@@ -15313,7 +15788,7 @@
   $('seq-opt-feats')?.addEventListener('change', e => { _seqViewState.showFeats = !!e.target.checked; _renderSequenceView(false); });
   $('seq-opt-trans')?.addEventListener('change', e => { _seqViewState.transMode = e.target.value; _renderSequenceView(false); });
   $('seq-opt-bpr')?.addEventListener('change', e => { _seqViewState.bpPerRow = parseInt(e.target.value) || 80; _renderSequenceView(false); });
-  $('seq-back-map-btn')?.addEventListener('click', () => setViewMode('circular'));
+  $('seq-back-map-btn')?.addEventListener('click', () => setViewMode(isPlasmidCircular() ? (lastMapView || 'circular') : 'linear'));
 
   // Interactive click & drag selection on bases, plus click feature/primer bars
   $seqViewRows?.addEventListener('mousedown', e => {
@@ -15660,7 +16135,7 @@
       return;
     }
     const minId = parseFloat($('ann-min-id')?.value) || 95;
-    const hits = detectCommonFeatures(seq, viewMode !== 'linear', minId);
+    const hits = detectCommonFeatures(seq, isPlasmidCircular(), minId);
     _annState.commonHits = hits.map(h => ({ ...h, exists: _featureAlreadyExists(h.start, h.end, h.name) }));
     const newCnt = _annState.commonHits.filter(h => !h.exists).length;
     annCommonSummary.textContent = `${_annState.commonHits.length} matched (${newCnt} new)`;
@@ -15691,7 +16166,7 @@
     const minAa = parseInt($('ann-orf-min-aa')?.value) || 100;
     const starts = $('ann-orf-starts')?.value || 'atg';
     const includeNested = !!$('ann-orf-nested')?.checked;
-    const hits = findORFs(seq, { minAa, starts, includeNested, circular: viewMode !== 'linear' });
+    const hits = findORFs(seq, { minAa, starts, includeNested, circular: isPlasmidCircular() });
     _annState.orfHits = hits.map((h, idx) => ({
       ...h,
       defaultName: `ORF ${idx + 1} (${h.aaLen} aa)`,
@@ -16191,8 +16666,8 @@
     const trimQ = !!$('sanger-trim-q')?.checked;
     _sangerState.reads.forEach(item => {
       item.alignment = seq.length > 0
-        ? alignReadToPlasmid(item.readObj, seq, viewMode !== 'linear', { trimQ })
-        : { ok: false, error: 'No plasmid DNA sequence loaded.' };
+        ? alignReadToPlasmid(item.readObj, seq, isPlasmidCircular(), { trimQ })
+        : { ok: false, error: 'No DNA sequence loaded.' };
     });
     _renderSangerUI();
   }
@@ -16392,8 +16867,8 @@
     const seq = getSequence();
     const trimQ = !!$('sanger-trim-q')?.checked;
     const alignment = seq.length > 0
-      ? alignReadToPlasmid(readObj, seq, viewMode !== 'linear', { trimQ })
-      : { ok: false, error: 'No plasmid DNA sequence loaded.' };
+      ? alignReadToPlasmid(readObj, seq, isPlasmidCircular(), { trimQ })
+      : { ok: false, error: 'No DNA sequence loaded.' };
     _sangerState.reads.push({ readObj, alignment });
     _sangerState.selectedIdx = _sangerState.reads.length - 1;
     _renderSangerUI();
@@ -16514,7 +16989,7 @@
       return;
     }
     if (!seq.length) { showToast('Load a DNA sequence first to scan restriction sites', 'error'); return; }
-    const isCirc = viewMode !== 'linear';
+    const isCirc = isPlasmidCircular();
     const existingKeys = new Set(markers.map(m => `${m.name}:${m.position}`));
     const toAdd = [];
     RE_ENZYMES.forEach(enz => {
@@ -16749,11 +17224,21 @@
     if (file) handleImportFile(file);
   });
 
-  // Blank
+  // Blank Circular Plasmid
   newModal.querySelector('[data-action="blank"]').addEventListener('click', () => {
     closeNewModal();
-    const state = JSON.stringify(getBlankState('Untitled'));
+    const state = JSON.stringify(getBlankState('Untitled', '3000', 'circular'));
     addProject(state);
+  });
+
+  // Blank Linear DNA / PCR Product
+  newModal.querySelector('[data-action="blank-linear"]')?.addEventListener('click', () => {
+    closeNewModal();
+    const s = getBlankState('PCR Product', '1000', 'linear');
+    s.inputMode = 'sequence';
+    addProject(JSON.stringify(s));
+    const seqIn = $('seq-input');
+    if (seqIn) setTimeout(() => seqIn.focus(), 60);
   });
 
   // Templates
@@ -17555,6 +18040,8 @@
     renderFeatureList();
     renderMarkerList();
     if (typeof renderPrimerList === 'function') renderPrimerList();
+    if (typeof syncTopologyUI === 'function') syncTopologyUI();
+    if (typeof renderCloningTab === 'function') renderCloningTab();
     render();
     updateGcSectionState();
     updateReFinderBtn();

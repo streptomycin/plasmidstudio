@@ -81,16 +81,23 @@
           <textarea id="seq-input" rows="4" placeholder="Paste ATCG sequence..." aria-label="DNA sequence"></textarea>
           <div id="seq-info" style="font-size:11px;color:var(--text-muted);margin-top:-6px;margin-bottom:8px"></div>
         </div>
-        <label for="radius-slider">Radius</label>
-        <div class="slider-num-row">
-          <input type="range" id="radius-slider" min="80" max="280" value="220">
-          <input type="number" id="radius-num" min="80" max="280" value="220" aria-label="Radius value">
+        <label>Topology</label>
+        <div class="dir-toggle topology-toggle" id="topology-toggle" role="group" aria-label="DNA molecule topology">
+          <button class="active" data-topo="circular" title="Closed circular plasmid (coordinates wrap around origin)">&#9711; Circular</button>
+          <button data-topo="linear" title="Linear DNA sequence or PCR product (free 5' and 3' ends)">&#9473; Linear</button>
         </div>
-        <label for="rotation-slider">Rotation</label>
-        <div class="slider-num-row">
-          <input type="range" id="rotation-slider" min="0" max="359" value="0">
-          <input type="number" id="rotation-num" min="0" max="359" value="0" aria-label="Rotation value">
-          <button class="btn-reset-rotation" id="rotation-reset" title="Reset rotation">↺</button>
+        <div id="circular-opts">
+          <label for="radius-slider">Radius</label>
+          <div class="slider-num-row">
+            <input type="range" id="radius-slider" min="80" max="280" value="220">
+            <input type="number" id="radius-num" min="80" max="280" value="220" aria-label="Radius value">
+          </div>
+          <label for="rotation-slider">Rotation</label>
+          <div class="slider-num-row">
+            <input type="range" id="rotation-slider" min="0" max="359" value="0">
+            <input type="number" id="rotation-num" min="0" max="359" value="0" aria-label="Rotation value">
+            <button class="btn-reset-rotation" id="rotation-reset" title="Reset rotation">↺</button>
+          </div>
         </div>
         <div id="linear-opts" style="display:none">
           <label>Base pairs per row <span style="font-weight:400;color:var(--text-muted)">(0 = single row)</span></label>
@@ -98,12 +105,13 @@
         </div>
         <div class="seq-tools-block">
           <label>Origin &amp; Strand</label>
-          <div class="origin-row">
+          <div class="origin-row" id="origin-row">
             <input type="number" id="set-origin-pos" min="1" value="1" placeholder="Base #" aria-label="New position 1 base">
-            <button class="btn-sm btn-secondary" id="set-origin-btn" title="Rotate coordinates so the chosen base becomes position 1">Set Pos 1</button>
+            <button class="btn-sm btn-secondary" id="set-origin-btn" title="Rotate circular coordinates so the chosen base becomes position 1">Set Pos 1</button>
           </div>
-          <button class="btn-secondary seq-revcomp-btn" id="plasmid-revcomp-btn" title="Reverse complement the entire plasmid sequence, features, markers, and primers">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>Reverse Complement Plasmid
+          <div id="origin-linear-hint" class="origin-linear-hint" style="display:none">Origin shift applies to circular plasmids only.</div>
+          <button class="btn-secondary seq-revcomp-btn" id="plasmid-revcomp-btn" title="Reverse complement the entire DNA sequence, features, markers, and primers">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg><span id="plasmid-revcomp-label">Reverse Complement Plasmid</span>
           </button>
         </div>
       </div>
@@ -142,12 +150,13 @@
     </div>
   </div>
 
-  <!-- Bottom: Tabbed Features / Markers / Primers -->
+  <!-- Bottom: Tabbed Features / Markers / Primers / Cloning -->
   <div class="panel-bottom">
     <div class="panel-tabs" id="panel-tabs">
       <button class="active" data-tab="features-tab">Features</button>
       <button data-tab="markers-tab">Markers</button>
       <button data-tab="primers-tab">Primers</button>
+      <button data-tab="cloning-tab">Cloning</button>
     </div>
     <div class="tab-pane active" id="features-tab">
       <div class="section" id="add-panel">
@@ -260,14 +269,70 @@
           </div>
           <div id="add-primer-error" class="error-msg" style="display:none"></div>
           <button class="btn-primary" id="add-primer-btn">Add Primer</button>
-          <div class="re-divider"><span>or</span></div>
-          <button class="btn-secondary" id="open-cloning-from-primers" title="Design or test primers for NEB HiFi (Gibson), Golden Gate, Restriction Cloning, and Mutagenesis">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Cloning Studio (HiFi / GG / RE / SDM)
-          </button>
         </div>
       </div>
       <div class="section">
         <ul id="primer-list" class="item-list" role="list" aria-label="Primers"></ul>
+      </div>
+    </div>
+    <div class="tab-pane" id="cloning-tab">
+      <div class="section cloning-tab-section">
+        <div class="cloning-tab-context" id="cloning-tab-context"></div>
+        <h3>Cloning Studio</h3>
+        <div class="cloning-method-cards">
+          <button type="button" class="cloning-method-card" data-cl-launch="hifi">
+            <span class="cl-mc-icon" style="color:#4f46e5;background:rgba(79,70,229,.12)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </span>
+            <span class="cl-mc-body">
+              <span class="cl-mc-title">NEB HiFi / Gibson</span>
+              <span class="cl-mc-desc">Overlap assembly (circular or linear intermediate)</span>
+            </span>
+          </button>
+          <button type="button" class="cloning-method-card" data-cl-launch="goldengate">
+            <span class="cl-mc-icon" style="color:#d97706;background:rgba(217,119,6,.12)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            </span>
+            <span class="cl-mc-body">
+              <span class="cl-mc-title">Golden Gate</span>
+              <span class="cl-mc-desc">Type IIS (BsaI / BsmBI / BbsI / SapI) multi-part</span>
+            </span>
+          </button>
+          <button type="button" class="cloning-method-card" data-cl-launch="restriction">
+            <span class="cl-mc-icon" style="color:#0891b2;background:rgba(8,145,178,.12)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+            </span>
+            <span class="cl-mc-body">
+              <span class="cl-mc-title">Restriction Cloning</span>
+              <span class="cl-mc-desc">Classic sticky-end &amp; compatible overhang ligation</span>
+            </span>
+          </button>
+          <button type="button" class="cloning-method-card" data-cl-launch="sdm">
+            <span class="cl-mc-icon" style="color:#db2777;background:rgba(219,39,119,.12)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </span>
+            <span class="cl-mc-body">
+              <span class="cl-mc-title">Mutagenesis (SDM)</span>
+              <span class="cl-mc-desc">Q5 back-to-back &amp; QuikChange codon / DNA edits</span>
+            </span>
+          </button>
+        </div>
+        <div class="list-actions cloning-tab-quick-row">
+          <button type="button" class="btn-sm btn-primary" id="cl-tab-open-design" title="Open Cloning Studio in Design Primers mode (C)">Design Primers</button>
+          <button type="button" class="btn-sm btn-secondary" id="cl-tab-open-test" title="Open Cloning Studio in Test User Primers mode">Test Primers</button>
+        </div>
+      </div>
+      <div class="section cloning-tab-last-section" id="cloning-tab-last-run" style="display:none"></div>
+      <div class="section cloning-tab-tools">
+        <h3>Companion Verification Tools</h3>
+        <div class="cloning-tab-tool-btns">
+          <button type="button" class="btn-secondary" id="cl-tab-open-codon" title="Codon Usage, Optimizer &amp; Silent Restriction Sites (U)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h2m4 0h4M7 12h4m4 0h2M7 16h3m3 0h4"/></svg>Codon Optimizer &amp; Silent Sites
+          </button>
+          <button type="button" class="btn-secondary" id="cl-tab-open-sanger" title="Align Sanger sequencing reads &amp; .ab1 chromatograms (A)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px"><polyline points="2 18 5 18 7 8 10 18 13 5 16 18 19 11 22 18"/></svg>Sanger Alignment &amp; .ab1 Viewer
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -388,9 +453,6 @@
     <span class="toolbar-tools-items">
     <button class="toolbar-btn" id="toolbar-digest" title="Restriction Digest &amp; Gel (D)" aria-label="Restriction digest and virtual gel">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
-    </button>
-    <button class="toolbar-btn" id="toolbar-cloning" title="Cloning Studio: HiFi, Golden Gate, RE &amp; SDM (C)" aria-label="Cloning Studio for NEB HiFi, Golden Gate, Restriction Cloning and Mutagenesis">
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
     </button>
     <button class="toolbar-btn" id="toolbar-codon" title="Codon Usage, Optimizer &amp; Silent Sites (U)" aria-label="Codon Usage, Optimizer and Silent Restriction Site Tool">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h2m4 0h4M7 12h4m4 0h2M7 16h3m3 0h4"/></svg>
@@ -1123,8 +1185,17 @@
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/></svg>
           </div>
           <div class="modal-option-detail">
-            <div class="modal-option-title">Blank</div>
-            <div class="modal-option-desc">Start with an empty 3 kb plasmid</div>
+            <div class="modal-option-title">Blank Circular Plasmid</div>
+            <div class="modal-option-desc">Start with an empty 3 kb circular plasmid</div>
+          </div>
+        </button>
+        <button class="modal-option" data-action="blank-linear">
+          <div class="modal-option-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><polyline points="6 9 3 12 6 15"/><polyline points="18 9 21 12 18 15"/></svg>
+          </div>
+          <div class="modal-option-detail">
+            <div class="modal-option-title">Blank Linear DNA / PCR Product</div>
+            <div class="modal-option-desc">Analyze a linear PCR amplicon, gBlock, or cloning intermediate</div>
           </div>
         </button>
         <hr>
@@ -1463,6 +1534,12 @@
           <label>Target T<sub>m</sub> (&deg;C) <input type="number" id="cl-sdm-tm" min="52" max="76" value="62"></label>
         </div>
         <div class="cloning-param-right">
+          <label id="cl-output-topo-wrap" title="Assemble into a closed circular plasmid or a linear stitched PCR/cloning intermediate">Output
+            <select id="cl-output-topo">
+              <option value="circular" selected>Circular Plasmid</option>
+              <option value="linear">Linear Fragment</option>
+            </select>
+          </label>
           <label class="cloning-name-field">Product name <input type="text" id="cl-product-name" placeholder="e.g. pUC19-Insert" maxlength="80"></label>
           <button class="btn-sm btn-secondary" id="cl-copy-designed-to-test" style="display:none" title="Pre-fill the Test User Primers fields with auto-designed primers so you can edit and test them">Fill from Designed</button>
           <button class="btn-sm cloning-run-btn" id="cl-run-btn">Run Assembly</button>
