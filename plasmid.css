@@ -2477,3 +2477,263 @@ input[type="color"]:hover { border-color: var(--accent); }
   .digest-enz-opt { grid-template-columns: 20px 80px 96px 1fr; }
   .digest-enz-opt-oh { display: none; }
 }
+
+/* ============================================================
+   Origin & Reverse Complement Sequence Tools
+   ============================================================ */
+.seq-tools-block {
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-divider);
+}
+.origin-row {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
+}
+.origin-row input[type="number"] {
+  flex: 1; min-width: 0; margin-bottom: 0; padding: 6px 8px; font-size: 12px;
+}
+.origin-row button { flex-shrink: 0; padding: 6px 10px; font-size: 11.5px; }
+.seq-revcomp-btn {
+  width: 100%; font-size: 12px; padding: 7px 10px; margin-bottom: 0;
+}
+
+/* ============================================================
+   Primers Tab & Map Visualization
+   ============================================================ */
+#p-seq {
+  font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+  font-size: 11.5px; letter-spacing: .3px; resize: vertical;
+}
+.primer-seq-preview {
+  font-size: 11px; color: var(--text-muted); margin-top: -6px; margin-bottom: 8px;
+  line-height: 1.45; min-height: 16px;
+}
+.primer-seq-preview strong { color: var(--text-primary); }
+.primer-seq-preview .p-bind-ok { color: var(--success, #16a34a); font-weight: 600; }
+.primer-seq-preview .p-bind-none { color: #d97706; font-weight: 600; }
+.primer-badge {
+  font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
+  background: var(--bg-hover); color: var(--text-secondary); white-space: nowrap;
+}
+.primer-badge.bound { background: var(--accent-bg); color: var(--accent); }
+.primer-badge.unbound { background: rgba(217,119,6,.12); color: #d97706; }
+.primer-meta-line {
+  font-size: 10.5px; color: var(--text-muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 2px;
+}
+.primer-group { cursor: pointer; transition: filter var(--dur-fast), opacity var(--dur-fast); }
+.primer-hover { filter: brightness(1.12) drop-shadow(0 0 4px rgba(124,58,237,.45)); }
+
+/* ============================================================
+   Cloning Studio Modal (NEB HiFi / Gibson & Golden Gate)
+   ============================================================ */
+.cloning-modal-overlay {
+  position: fixed; inset: 0; z-index: var(--z-modal);
+  padding: 16px; box-sizing: border-box;
+}
+.modal-card.cloning-modal-card {
+  width: min(1280px, calc(100vw - 32px));
+  max-width: none;
+  height: min(900px, calc(100vh - 32px));
+  display: flex; flex-direction: column;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 18px; overflow: hidden;
+}
+.cloning-method-toggle, .cloning-mode-toggle { margin-bottom: 0; width: auto; }
+.cloning-method-toggle button, .cloning-mode-toggle button {
+  padding: 5px 11px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
+}
+.cloning-params-bar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  padding: 8px 16px; border-bottom: 1px solid var(--border-light);
+  background: var(--bg-input); flex-shrink: 0;
+}
+.cloning-param-group, .cloning-param-right {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.cloning-params-bar label {
+  display: inline-flex; align-items: center; gap: 6px; margin: 0;
+  font-size: 11.5px; font-weight: 600; color: var(--text-secondary); white-space: nowrap;
+}
+.cloning-params-bar input[type="number"] {
+  width: 58px; margin: 0; padding: 4px 6px; font-size: 12px; text-align: center;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-card); color: var(--text-primary);
+}
+.cloning-params-bar input[type="text"] {
+  width: 155px; margin: 0; padding: 4px 8px; font-size: 12px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-card); color: var(--text-primary);
+}
+.cloning-params-bar select {
+  width: auto; margin: 0; padding: 4px 8px; font-size: 12px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-card); color: var(--text-primary);
+}
+.cloning-run-btn {
+  padding: 6px 14px; border-radius: 7px; font-size: 12px; font-weight: 700;
+  border: none; background: var(--accent); color: #fff; cursor: pointer;
+  transition: background var(--dur-fast);
+}
+.cloning-run-btn:hover { background: var(--accent-dark); }
+
+.cloning-workspace {
+  flex: 1; min-height: 0; display: grid;
+  grid-template-columns: minmax(340px, 0.92fr) minmax(0, 1.28fr);
+  gap: 1px; background: var(--border-light); overflow: hidden;
+}
+.cloning-builder-pane, .cloning-results-pane {
+  background: var(--bg-card); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+}
+.cloning-pane-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 14px; border-bottom: 1px solid var(--border-section); flex-shrink: 0;
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .55px;
+  color: var(--text-secondary);
+}
+.cloning-fragments-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 10px;
+  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+}
+
+.cl-frag-card {
+  border: 1.5px solid var(--border); border-radius: 11px; background: var(--bg-input);
+  padding: 10px 11px; display: flex; flex-direction: column; gap: 7px;
+}
+.cl-frag-card.is-vector { border-color: var(--accent-light); }
+.cl-frag-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.cl-frag-badge {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--text-primary);
+}
+.cl-frag-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.cl-frag-btns { display: inline-flex; align-items: center; gap: 4px; }
+.cl-frag-icon-btn {
+  width: 22px; height: 22px; padding: 0; border-radius: 5px; font-size: 12px;
+  border: 1px solid var(--border); background: var(--bg-card); color: var(--text-muted);
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.cl-frag-icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+.cl-frag-icon-btn.danger:hover { border-color: var(--danger); color: var(--danger); background: var(--danger-bg); }
+.cl-frag-row {
+  display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+}
+.cl-frag-row > div { flex: 1; min-width: 110px; }
+.cl-frag-card label {
+  display: block; font-size: 10.5px; font-weight: 600; color: var(--text-muted); margin-bottom: 2px;
+}
+.cl-frag-card select, .cl-frag-card input[type="number"], .cl-frag-card input[type="text"], .cl-frag-card textarea {
+  width: 100%; box-sizing: border-box; margin: 0; padding: 5px 7px;
+  font-size: 11.5px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-card); color: var(--text-primary);
+}
+.cl-frag-card textarea {
+  font-family: 'SF Mono', 'Fira Code', monospace; font-size: 11px; resize: vertical;
+}
+.cl-user-primers-box {
+  margin-top: 2px; padding-top: 6px; border-top: 1px dashed var(--border);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.cl-primer-input-row {
+  display: flex; gap: 5px; align-items: center;
+}
+.cl-primer-input-row input {
+  flex: 1; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 11px;
+}
+.cl-primer-input-row select {
+  width: 108px; flex-shrink: 0; font-size: 11px;
+}
+.cl-frag-hint {
+  font-size: 10.5px; color: var(--text-muted);
+}
+
+/* Golden Gate junction overhangs strip */
+.cloning-gg-overhangs {
+  border-top: 1px solid var(--border); background: var(--bg-input); padding: 8px 12px; flex-shrink: 0;
+}
+.cloning-gg-oh-head {
+  display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;
+  font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted);
+}
+.cloning-gg-oh-grid {
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
+.cl-gg-oh-item {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary);
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
+}
+.cl-gg-oh-item input {
+  width: 48px; margin: 0; padding: 2px 4px; font-size: 11.5px; font-weight: 700; text-transform: uppercase;
+  font-family: 'SF Mono', 'Fira Code', monospace; text-align: center;
+  border: 1px solid var(--border-light); border-radius: 4px;
+  background: var(--bg-input); color: var(--accent);
+}
+.cl-gg-oh-item input:disabled { opacity: .75; color: var(--text-primary); }
+
+/* Right pane: Assembly Map + Diagnostics + Primer Table */
+.cloning-results-top {
+  flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(250px, 0.95fr) minmax(0, 1.05fr);
+  gap: 1px; background: var(--border-light); overflow: hidden;
+}
+.cloning-map-wrap, .cloning-diag-wrap {
+  background: var(--bg-card); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+}
+.cloning-map-stage {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px;
+}
+.cloning-map-stage svg { width: 100%; height: 100%; max-height: 100%; display: block; }
+.cloning-result-badge {
+  font-size: 10.5px; font-weight: 600; text-transform: none; letter-spacing: 0;
+  padding: 2px 7px; border-radius: 999px; background: var(--bg-hover); color: var(--text-secondary);
+}
+.cloning-result-badge.ok { background: rgba(22,163,74,.14); color: var(--success, #16a34a); }
+.cloning-result-badge.err { background: var(--danger-bg); color: var(--danger); }
+
+.cloning-diag-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 7px;
+  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+}
+.cl-diag-empty { font-size: 12px; color: var(--text-muted); line-height: 1.5; padding: 12px 4px; }
+.cl-diag-item {
+  font-size: 11.5px; line-height: 1.45; padding: 7px 9px; border-radius: 8px;
+  border: 1px solid var(--border-light); background: var(--bg-input); color: var(--text-primary);
+}
+.cl-diag-item.ok { border-color: rgba(22,163,74,.3); background: rgba(22,163,74,.07); }
+.cl-diag-item.warn { border-color: rgba(217,119,6,.35); background: rgba(217,119,6,.08); }
+.cl-diag-item.err { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger-hover); }
+.cl-diag-title { font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.cl-diag-sub { font-size: 11px; color: var(--text-secondary); margin-top: 2px; font-family: 'SF Mono', 'Fira Code', monospace; }
+
+.cloning-action-bar {
+  padding: 10px 12px; border-top: 1px solid var(--border-section); flex-shrink: 0;
+}
+.cloning-open-btn { width: 100%; padding: 8px 14px; font-size: 12.5px; font-weight: 700; }
+.cloning-open-btn:disabled { opacity: .45; cursor: default; }
+
+.cloning-primers-section {
+  height: 220px; flex-shrink: 0; display: flex; flex-direction: column;
+  border-top: 1px solid var(--border); background: var(--bg-card);
+}
+.cloning-primers-table-wrap {
+  flex: 1; min-height: 0; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+}
+.cl-seq-cell {
+  font-family: 'SF Mono', 'Fira Code', monospace; font-size: 11px; word-break: break-all;
+  max-width: 340px; line-height: 1.4;
+}
+.cl-seq-spacer { color: var(--text-muted); }
+.cl-seq-site { color: #dc2626; font-weight: 700; background: rgba(220,38,38,.1); padding: 0 2px; border-radius: 3px; }
+.cl-seq-oh { color: #d97706; font-weight: 700; background: rgba(217,119,6,.14); padding: 0 2px; border-radius: 3px; }
+.cl-seq-tail { color: #7c3aed; font-weight: 600; }
+.cl-seq-anneal { color: var(--text-primary); font-weight: 600; }
+
+@media (max-width: 1024px) {
+  .cloning-modal-overlay { padding: 8px; }
+  .modal-card.cloning-modal-card { width: calc(100vw - 16px); height: calc(100vh - 16px); border-radius: 12px; }
+  .cloning-workspace { grid-template-columns: 1fr; overflow-y: auto; }
+  .cloning-builder-pane, .cloning-results-pane { overflow: visible; flex: none; }
+  .cloning-results-top { grid-template-columns: 1fr; }
+  .cloning-map-stage { min-height: 260px; }
+  .cloning-primers-section { height: auto; min-height: 170px; }
+}

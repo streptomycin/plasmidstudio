@@ -818,6 +818,187 @@
   ];
   let selectedMarkerIdx = -1;
 
+  let primers = []; // [{ name, seq (5'->3'), color, visible }]
+  let selectedPrimerIdx = -1;
+  let showPrimersOnMap = true;
+
+  // --- SantaLucia (1998) Unified Nearest-Neighbor Tm & Primer Auto-Binding ---
+  const NN_PARAMS = {
+    AA: [-7.9, -22.2], TT: [-7.9, -22.2],
+    AT: [-7.2, -20.4], TA: [-7.2, -21.3],
+    CA: [-8.5, -22.7], TG: [-8.5, -22.7],
+    GT: [-8.4, -22.4], AC: [-8.4, -22.4],
+    CT: [-7.8, -21.0], AG: [-7.8, -21.0],
+    GA: [-8.2, -22.2], TC: [-8.2, -22.2],
+    CG: [-10.6, -27.2], GC: [-9.8, -24.4],
+    GG: [-8.0, -19.9], CC: [-8.0, -19.9]
+  };
+
+  function cleanDnaSeq(s) {
+    return (s || '').toUpperCase().replace(/[^ATCG]/g, '');
+  }
+
+  function calcGcPct(seq) {
+    const s = cleanDnaSeq(seq);
+    if (!s.length) return 0;
+    let gc = 0;
+    for (let i = 0; i < s.length; i++) if (s[i] === 'G' || s[i] === 'C') gc++;
+    return (gc / s.length) * 100;
+  }
+
+  // SantaLucia (1998) unified nearest-neighbor Tm with salt correction (default 50 mM Na+, 500 nM primer)
+  function calcPrimerTm(seq, opts) {
+    const s = cleanDnaSeq(seq);
+    const n = s.length;
+    if (n === 0) return 0;
+    if (n < 6) {
+      let gc = 0;
+      for (let i = 0; i < n; i++) if (s[i] === 'G' || s[i] === 'C') gc++;
+      return 2 * (n - gc) + 4 * gc;
+    }
+    const naM = (opts && opts.naM) || 0.05;      // 50 mM Na+
+    const oligoM = (opts && opts.oligoM) || 5e-7; // 500 nM total oligo
+    let dH = 0; // kcal/mol
+    let dS = 0; // cal/(mol*K)
+    // Terminal initiation parameters
+    const ends = [s[0], s[n - 1]];
+    ends.forEach(b => {
+      if (b === 'G' || b === 'C') { dH += 0.1; dS += -2.8; }
+      else { dH += 2.3; dS += 4.1; }
+    });
+    // Nearest-neighbor steps
+    for (let i = 0; i < n - 1; i++) {
+      const pair = NN_PARAMS[s.slice(i, i + 2)];
+      if (pair) { dH += pair[0]; dS += pair[1]; }
+    }
+    // Self-complementarity symmetry correction
+    const isSelfComp = (s === revComp(s));
+    if (isSelfComp) dS -= 1.4;
+    // Salt correction (SantaLucia 1998)
+    const dScorr = dS + 0.368 * (n - 1) * Math.log(naM);
+    const R_GAS = 1.987;
+    const concTerm = isSelfComp ? oligoM : (oligoM / 4);
+    const tm = (1000 * dH) / (dScorr + R_GAS * Math.log(concTerm)) - 273.15;
+    return isFinite(tm) ? Math.round(tm * 10) / 10 : 0;
+  }
+
+  // Find 3'-anchored binding sites for a 5'->3' primer on a DNA template (supports 5' tails & circular wrap)
+  function findPrimerBindings(primerSeq, templateSeq, circular, minAnneal) {
+    const p = cleanDnaSeq(primerSeq);
+    const t = (templateSeq || '').toUpperCase().replace(/[^ATCGURYSWKMBDHVN]/g, '');
+    const tLen = t.length;
+    if (p.length < 10 || tLen < 10) return [];
+    const isCirc = circular !== undefined ? circular : true;
+    const seedLen = Math.min(p.length, Math.max(10, minAnneal || 14));
+    const seed = p.slice(p.length - seedLen);
+    const wrapLen = isCirc ? Math.min(p.length, tLen - 1) : 0;
+    const searchSeq = wrapLen > 0 ? t + t.slice(0, wrapLen) : t;
+    const baseAt = idx => {
+      if (isCirc) return t[((idx % tLen) + tLen) % tLen];
+      return (idx >= 0 && idx < tLen) ? t[idx] : '';
+    };
+    const wrap1 = idx0 => isCirc ? (((idx0 % tLen) + tLen) % tLen) + 1 : idx0 + 1;
+
+    const hits = [];
+    const seen = new Set();
+
+    // 1. Forward strand (+1): primer 5'->3' matches top strand left-to-right
+    let pos = -1;
+    while ((pos = searchSeq.indexOf(seed, pos + 1)) !== -1) {
+      if (pos >= tLen) break;
+      // End of seed (3' end of primer) on template (0-based)
+      const end0 = pos + seedLen - 1;
+      // Extend backwards from seed start toward primer 5' end
+      let ext = 0;
+      const maxExt = p.length - seedLen;
+      while (ext < maxExt) {
+        const pIdx = p.length - seedLen - 1 - ext;
+        const tIdx = pos - 1 - ext;
+        if (!isCirc && tIdx < 0) break;
+        if (baseAt(tIdx) !== p[pIdx]) break;
+        ext++;
+      }
+      const annealLen = seedLen + ext;
+      const start0 = pos - ext;
+      const start1 = wrap1(start0);
+      const end1 = wrap1(end0);
+      const key = `+:${start1}:${end1}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        const annealSeq = p.slice(p.length - annealLen);
+        const tailSeq = p.slice(0, p.length - annealLen);
+        hits.push({
+          strand: 1, start: start1, end: end1,
+          wraps: start1 > end1,
+          annealSeq, tailSeq, annealLen, tailLen: tailSeq.length,
+          annealTm: calcPrimerTm(annealSeq), fullTm: calcPrimerTm(p),
+          gc: calcGcPct(p)
+        });
+      }
+    }
+
+    // 2. Reverse strand (-1): revComp(seed) matches top strand; primer 3' end is at pos, extends right on top strand
+    const rcSeed = revComp(seed);
+    const rcP = revComp(p); // rcP[0..seedLen-1] === rcSeed
+    pos = -1;
+    while ((pos = searchSeq.indexOf(rcSeed, pos + 1)) !== -1) {
+      if (pos >= tLen) break;
+      let ext = 0;
+      const maxExt = p.length - seedLen;
+      while (ext < maxExt) {
+        const rcIdx = seedLen + ext;
+        const tIdx = pos + seedLen + ext;
+        if (!isCirc && tIdx >= tLen) break;
+        if (baseAt(tIdx) !== rcP[rcIdx]) break;
+        ext++;
+      }
+      const annealLen = seedLen + ext;
+      const start0 = pos;                  // 3' end of rev primer on top strand
+      const end0 = pos + annealLen - 1;    // 5' annealing end of rev primer on top strand
+      const start1 = wrap1(start0);
+      const end1 = wrap1(end0);
+      const key = `-:${start1}:${end1}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        const annealSeq = p.slice(p.length - annealLen);
+        const tailSeq = p.slice(0, p.length - annealLen);
+        hits.push({
+          strand: -1, start: start1, end: end1,
+          wraps: start1 > end1,
+          annealSeq, tailSeq, annealLen, tailLen: tailSeq.length,
+          annealTm: calcPrimerTm(annealSeq), fullTm: calcPrimerTm(p),
+          gc: calcGcPct(p)
+        });
+      }
+    }
+    return hits.sort((a, b) => b.annealLen - a.annealLen || a.start - b.start);
+  }
+
+  // Design an annealing primer from the 5' start of a target 5'->3' DNA string to hit targetTm (SantaLucia 1998)
+  function designAnnealingPrimer(target5to3, targetTm, minLen, maxLen) {
+    const t = cleanDnaSeq(target5to3);
+    const tTm = targetTm || 60;
+    const lo = Math.max(12, minLen || 16);
+    const hi = Math.min(t.length, maxLen || 35);
+    if (t.length <= lo) return { seq: t, tm: calcPrimerTm(t) };
+    let bestSeq = t.slice(0, lo);
+    let bestTm = calcPrimerTm(bestSeq);
+    let bestScore = Math.abs(bestTm - tTm);
+    for (let len = lo; len <= hi; len++) {
+      const cand = t.slice(0, len);
+      const tm = calcPrimerTm(cand);
+      const gcClamp = (cand[len - 1] === 'G' || cand[len - 1] === 'C') ? -0.6 : 0;
+      const score = Math.abs(tm - tTm) + gcClamp;
+      if (score < bestScore) {
+        bestScore = score;
+        bestSeq = cand;
+        bestTm = tm;
+      }
+      if (tm >= tTm + 4) break;
+    }
+    return { seq: bestSeq, tm: bestTm };
+  }
+
   let inputMode = 'length'; // 'length' or 'sequence'
   let selectedIdx = -1;     // currently selected feature for editing
   let _featureFilter = '';  // current feature search filter string
@@ -1130,7 +1311,7 @@
       if (h3.dataset.target) collapsedSections[h3.dataset.target] = h3.classList.contains('collapsed');
     });
     return JSON.stringify({
-      features, markers, R, trackW, trackSpacing, bbCfg, tickCfg, gcTrackCfg, ringStyles, linearCfg, linearTickCfg,
+      features, markers, primers, R, trackW, trackSpacing, bbCfg, tickCfg, gcTrackCfg, ringStyles, linearCfg, linearTickCfg,
       centerStyle, showCenterName, showCenterLength, lengthFormat, mapRotation,
       plasmidName: $plasmidName.value,
       seqLength: $seqLength.value,
@@ -1152,6 +1333,7 @@
     return {
       features: JSON.parse(JSON.stringify(features)),
       markers: JSON.parse(JSON.stringify(markers)),
+      primers: JSON.parse(JSON.stringify(primers)),
       R, trackW, trackSpacing,
       bbCfg: Object.assign({}, bbCfg),
       tickCfg: Object.assign({}, tickCfg),
@@ -1176,6 +1358,7 @@
     const s = JSON.parse(json);
     features = s.features;
     markers = s.markers;
+    primers = Array.isArray(s.primers) ? s.primers : [];
     R = s.R;
     trackW = s.trackW;
     if (s.trackSpacing != null) trackSpacing = s.trackSpacing;
@@ -1274,8 +1457,10 @@
 
     selectedIdx = -1;
     selectedMarkerIdx = -1;
+    selectedPrimerIdx = -1;
     renderFeatureList();
     renderMarkerList();
+    if (typeof renderPrimerList === 'function') renderPrimerList();
     render();
     updateUndoRedoButtons();
   }
@@ -1456,9 +1641,95 @@
       info.style.color = '';
     }
     updateReFinderBtn();
+    if (typeof renderPrimerList === 'function') renderPrimerList();
     scheduleRender();
   });
   $plasmidName.addEventListener('input', () => { pushUndoDebounced(); scheduleRender(); });
+
+  // --- Whole-Plasmid Sequence Tools: Reverse Complement & Set Origin (Position 1) ---
+  function reverseComplementPlasmid() {
+    const total = getLength();
+    if (total < 1) return;
+    pushUndo();
+    const seq = getSequence();
+    if (seq.length > 0) {
+      $seqInput.value = reverseComplement(seq.toUpperCase());
+      const seqInfoEl = $('seq-info');
+      if (seqInfoEl) { seqInfoEl.textContent = $seqInput.value.length + ' bp detected'; seqInfoEl.style.color = ''; }
+    }
+    const len = seq.length > 0 ? seq.length : total;
+    features.forEach(f => {
+      const ns = len - f.end + 1;
+      const ne = len - f.start + 1;
+      f.start = Math.max(1, Math.min(len, ns));
+      f.end = Math.max(1, Math.min(len, ne));
+      f.direction = -(f.direction || 0);
+    });
+    markers.forEach(m => {
+      const oldPos = m.position;
+      m.position = Math.max(1, Math.min(len, len - oldPos + 1));
+      if (m.innerText === String(oldPos)) m.innerText = String(m.position);
+    });
+    deselectFeature();
+    deselectMarker();
+    if (typeof deselectPrimer === 'function') deselectPrimer();
+    renderFeatureList();
+    renderMarkerList();
+    if (typeof renderPrimerList === 'function') renderPrimerList();
+    render();
+    saveAllProjects();
+    showToast('Plasmid reverse complemented', 'success');
+  }
+
+  function setPlasmidOrigin(newOriginPos) {
+    const seq = getSequence();
+    const total = seq.length > 0 ? seq.length : getLength();
+    const pos = parseInt(newOriginPos);
+    if (!pos || pos < 1 || pos > total) {
+      showToast(`Enter a valid base position between 1 and ${total.toLocaleString()}`, 'error');
+      return;
+    }
+    if (pos === 1) {
+      showToast('Base 1 is already the origin', 'info');
+      return;
+    }
+    pushUndo();
+    if (seq.length > 0) {
+      const upper = seq.toUpperCase();
+      $seqInput.value = upper.slice(pos - 1) + upper.slice(0, pos - 1);
+      const seqInfoEl = $('seq-info');
+      if (seqInfoEl) { seqInfoEl.textContent = $seqInput.value.length + ' bp detected'; seqInfoEl.style.color = ''; }
+    }
+    const shift = p => (((p - pos) % total) + total) % total + 1;
+    features.forEach(f => {
+      f.start = shift(f.start);
+      f.end = shift(f.end);
+    });
+    markers.forEach(m => {
+      const oldPos = m.position;
+      m.position = shift(oldPos);
+      if (m.innerText === String(oldPos)) m.innerText = String(m.position);
+    });
+    const originInput = $('set-origin-pos');
+    if (originInput) originInput.value = '1';
+    deselectFeature();
+    deselectMarker();
+    if (typeof deselectPrimer === 'function') deselectPrimer();
+    renderFeatureList();
+    renderMarkerList();
+    if (typeof renderPrimerList === 'function') renderPrimerList();
+    render();
+    saveAllProjects();
+    showToast(`Origin moved: former base ${pos.toLocaleString()} is now position 1`, 'success');
+  }
+
+  $('plasmid-revcomp-btn')?.addEventListener('click', reverseComplementPlasmid);
+  $('set-origin-btn')?.addEventListener('click', () => {
+    setPlasmidOrigin($('set-origin-pos')?.value);
+  });
+  $('set-origin-pos')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); setPlasmidOrigin(e.target.value); }
+  });
 
   // --- Collapsible sections ---
   document.querySelectorAll('h3.collapsible').forEach(h3 => {
@@ -2122,6 +2393,7 @@
   function selectFeature(idx) {
     if (idx < 0 || idx >= features.length) return;
     if (selectedMarkerIdx >= 0) deselectMarker();
+    if (selectedPrimerIdx >= 0 && typeof deselectPrimer === 'function') deselectPrimer();
     if ($panel.classList.contains('re-expanded')) closeReModal();
     closeAllPopovers();
     ensurePanelSectionsVisible();
@@ -3041,6 +3313,77 @@
       html += `</g>`; // close marker-group
     });
 
+    // Primers (SnapGene-style directional arrows with 5' overhang tail whiskers)
+    const _circSeq = getSequence();
+    if (showPrimersOnMap && primers.length > 0 && _circSeq.length > 0) {
+      const usedTracks = getUsedTracks();
+      const maxOuterTrack = Math.max(0, ...usedTracks);
+      const outerGeo = getTrackGeometry(maxOuterTrack);
+      const basePR = outerGeo.ro + 14;
+      const fwdTrackR = basePR;
+      const revTrackR = basePR + 11;
+
+      primers.forEach((p, pIdx) => {
+        if (p.visible === false || !p.seq) return;
+        const bindings = findPrimerBindings(p.seq, _circSeq, true, 12);
+        if (bindings.length === 0) return;
+        const pCol = p.color || '#7c3aed';
+        const isSel = pIdx === selectedPrimerIdx;
+
+        bindings.forEach((b, bIdx) => {
+          const pr = b.strand === 1 ? fwdTrackR : revTrackR;
+          const aStart = bpToAngle(b.start - 1, total);
+          let aEnd = bpToAngle(b.end, total);
+          let sweep = aEnd - aStart;
+          if (sweep < 0) sweep += 360;
+          const visualSweep = Math.max(sweep, 3.2);
+          const a1 = aStart;
+          const a2 = (aStart + visualSweep) % 360;
+          const arrowDeg = Math.min(2.6, visualSweep * 0.45);
+          const strokeW = isSel ? 3.8 : 2.6;
+
+          html += `<g class="primer-group" data-primer-idx="${pIdx}" data-bind-idx="${bIdx}" style="cursor:pointer">`;
+          if (b.strand === 1) {
+            // Forward (+1): 5' at a1 -> 3' arrowhead at a2
+            const bodyEnd = (a1 + Math.max(0.5, visualSweep - arrowDeg)) % 360;
+            const dArc = describeArc(pr, a1, bodyEnd);
+            html += `<path d="${dArc}" fill="none" stroke="${pCol}" stroke-width="${strokeW}" stroke-linecap="round"/>`;
+            const tip = polarToCart(a2, pr);
+            const baseO = polarToCart(bodyEnd, pr + 4.2);
+            const baseI = polarToCart(bodyEnd, pr - 4.2);
+            html += `<polygon points="${tip.x.toFixed(1)},${tip.y.toFixed(1)} ${baseO.x.toFixed(1)},${baseO.y.toFixed(1)} ${baseI.x.toFixed(1)},${baseI.y.toFixed(1)}" fill="${pCol}"/>`;
+            // 5' non-annealing tail flap peeling outward
+            if (b.tailLen > 0) {
+              const tailStart = polarToCart(a1, pr);
+              const tailEnd = polarToCart(a1 - Math.min(8, 2 + b.tailLen * 0.25), pr + 10);
+              html += `<line x1="${tailStart.x.toFixed(1)}" y1="${tailStart.y.toFixed(1)}" x2="${tailEnd.x.toFixed(1)}" y2="${tailEnd.y.toFixed(1)}" stroke="${pCol}" stroke-width="2" stroke-dasharray="2.5,1.5" stroke-linecap="round"/>`;
+            }
+          } else {
+            // Reverse (-1): 5' at a2 -> 3' arrowhead at a1
+            const bodyStart = (a1 + arrowDeg) % 360;
+            const dArc = describeArc(pr, bodyStart, a2);
+            html += `<path d="${dArc}" fill="none" stroke="${pCol}" stroke-width="${strokeW}" stroke-linecap="round"/>`;
+            const tip = polarToCart(a1, pr);
+            const baseO = polarToCart(bodyStart, pr + 4.2);
+            const baseI = polarToCart(bodyStart, pr - 4.2);
+            html += `<polygon points="${tip.x.toFixed(1)},${tip.y.toFixed(1)} ${baseO.x.toFixed(1)},${baseO.y.toFixed(1)} ${baseI.x.toFixed(1)},${baseI.y.toFixed(1)}" fill="${pCol}"/>`;
+            // 5' non-annealing tail flap peeling outward at a2
+            if (b.tailLen > 0) {
+              const tailStart = polarToCart(a2, pr);
+              const tailEnd = polarToCart(a2 + Math.min(8, 2 + b.tailLen * 0.25), pr + 10);
+              html += `<line x1="${tailStart.x.toFixed(1)}" y1="${tailStart.y.toFixed(1)}" x2="${tailEnd.x.toFixed(1)}" y2="${tailEnd.y.toFixed(1)}" stroke="${pCol}" stroke-width="2" stroke-dasharray="2.5,1.5" stroke-linecap="round"/>`;
+            }
+          }
+          // Label placed near midpoint
+          const midAng = (a1 + visualSweep / 2) % 360;
+          const lblPt = polarToCart(midAng, pr + 11);
+          const anchor = midAng > 15 && midAng < 165 ? 'start' : midAng > 195 && midAng < 345 ? 'end' : 'middle';
+          html += `<text x="${lblPt.x.toFixed(1)}" y="${lblPt.y.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="9.5" font-weight="${isSel ? '700' : '600'}" fill="${pCol}" stroke="var(--bg-card, #ffffff)" stroke-width="2.5" paint-order="stroke" font-family="sans-serif">${escHtml(p.name)}</text>`;
+          html += `</g>`;
+        });
+      });
+    }
+
     // Center: invisible click target (always present, covers inner area)
     const centerR = Math.max((R - trackW / 2) * 0.55, 24);
     html += `<circle cx="${cx}" cy="${cy}" r="${centerR}" fill="transparent" class="center-hit" style="cursor:pointer"/>`;
@@ -3064,8 +3407,8 @@
       html += `<text x="${cx}" y="${lenY}" text-anchor="middle" dominant-baseline="central" fill="${centerStyle.lenColor}" font-size="${centerStyle.lenSize}" font-family="${centerStyle.lenFont}" class="center-len-text" style="cursor:pointer;pointer-events:none">${formatLength(total)}</text>`;
     }
 
-    // Empty state hint when no features or markers
-    if (features.length === 0 && markers.length === 0) {
+    // Empty state hint when no features, markers, or primers
+    if (features.length === 0 && markers.length === 0 && primers.length === 0) {
       const hintY = cy + ro + 50;
       html += `<text x="${cx}" y="${hintY}" text-anchor="middle" dominant-baseline="central" fill="${tickCfg.majorColor || '#94a3b8'}" font-size="12" font-family="sans-serif" opacity="0.5" pointer-events="none">Add features in the sidebar to get started</text>`;
     }
@@ -3113,7 +3456,17 @@
     const svgW = mapW + pad.left + pad.right;
 
     const hasMarkers = markers.some(m => m.visible !== false);
-    const hasGc = gcTrackCfg.show && inputMode === 'sequence' && getSequence().length > 0;
+    const _linSeq = getSequence();
+    const _linPrimerBindings = [];
+    if (showPrimersOnMap && primers.length > 0 && _linSeq.length > 0) {
+      primers.forEach((p, pIdx) => {
+        if (p.visible === false || !p.seq) return;
+        const hits = findPrimerBindings(p.seq, _linSeq, false, 12);
+        hits.forEach((b, bIdx) => _linPrimerBindings.push({ primer: p, pIdx, bIdx, bind: b }));
+      });
+    }
+    const hasPrimers = _linPrimerBindings.length > 0;
+    const hasGc = gcTrackCfg.show && inputMode === 'sequence' && _linSeq.length > 0;
     const gcH = hasGc ? Math.min(gcTrackCfg.height, 24) : 0;
 
     // Multi-row layout
@@ -3125,8 +3478,9 @@
     const hasInsideLabels = features.some(f => f.visible !== false && f.showLabel !== false && f.labelPos === 'inside');
     const featureBlockH = features.some(f => f.visible !== false) ? (trackH + trackGap + (hasInsideLabels ? 14 : 0)) : 0;
     const markerBlockH = hasMarkers ? 28 : 0;
+    const primerBlockH = hasPrimers ? 44 : 0;
     const gcBlockH = gcH > 0 ? gcH + 6 : 0;
-    const rowH = 24 + bbH + tickLabelH + featureBlockH + markerBlockH + gcBlockH + 16;
+    const rowH = 24 + bbH + tickLabelH + featureBlockH + markerBlockH + primerBlockH + gcBlockH + 16;
     const svgH = pad.top + rowCount * rowH + pad.bottom;
 
     let html = '';
@@ -3432,11 +3786,42 @@
         });
       }
 
+      // Primers track in linear view
+      if (hasPrimers) {
+        const primerYBase = trackYBase + featureBlockH + markerBlockH + 6;
+        _linPrimerBindings.forEach(({ primer: p, pIdx, bIdx, bind: b }) => {
+          if (b.end <= rowStart || b.start - 1 >= rowEnd) return;
+          const x1 = bpToX(Math.max(b.start - 1, rowStart));
+          const x2 = bpToX(Math.min(b.end, rowEnd));
+          const xSpan = Math.max(10, x2 - x1);
+          const xEnd = x1 + xSpan;
+          const py = b.strand === 1 ? primerYBase + 6 : primerYBase + 24;
+          const pCol = p.color || '#7c3aed';
+          const isSel = pIdx === selectedPrimerIdx;
+          html += `<g class="primer-group" data-primer-idx="${pIdx}" data-bind-idx="${bIdx}" style="cursor:pointer">`;
+          if (b.strand === 1) {
+            html += `<line x1="${x1.toFixed(1)}" y1="${py}" x2="${(xEnd - 5).toFixed(1)}" y2="${py}" stroke="${pCol}" stroke-width="${isSel ? 3 : 2.2}" stroke-linecap="round"/>`;
+            html += `<polygon points="${xEnd.toFixed(1)},${py} ${(xEnd - 6).toFixed(1)},${py - 3.5} ${(xEnd - 6).toFixed(1)},${py + 3.5}" fill="${pCol}"/>`;
+            if (b.tailLen > 0) {
+              html += `<line x1="${x1.toFixed(1)}" y1="${py}" x2="${(x1 - 7).toFixed(1)}" y2="${py - 6}" stroke="${pCol}" stroke-width="1.8" stroke-dasharray="2,1.5"/>`;
+            }
+          } else {
+            html += `<line x1="${(x1 + 5).toFixed(1)}" y1="${py}" x2="${xEnd.toFixed(1)}" y2="${py}" stroke="${pCol}" stroke-width="${isSel ? 3 : 2.2}" stroke-linecap="round"/>`;
+            html += `<polygon points="${x1.toFixed(1)},${py} ${(x1 + 6).toFixed(1)},${py - 3.5} ${(x1 + 6).toFixed(1)},${py + 3.5}" fill="${pCol}"/>`;
+            if (b.tailLen > 0) {
+              html += `<line x1="${xEnd.toFixed(1)}" y1="${py}" x2="${(xEnd + 7).toFixed(1)}" y2="${py - 6}" stroke="${pCol}" stroke-width="1.8" stroke-dasharray="2,1.5"/>`;
+            }
+          }
+          html += `<text x="${((x1 + xEnd) / 2).toFixed(1)}" y="${py + 10}" text-anchor="middle" font-size="8.5" font-weight="${isSel ? '700' : '600'}" fill="${pCol}" font-family="sans-serif" pointer-events="none">${escHtml(p.name)}</text>`;
+          html += `</g>`;
+        });
+      }
+
       // GC content track
       if (hasGc) {
         const seq = getSequence().toUpperCase();
         const gcPoints = computeGcContent(seq, gcTrackCfg.windowSize);
-        const gcYBase = trackYBase + featureBlockH + markerBlockH + 2;
+        const gcYBase = trackYBase + featureBlockH + markerBlockH + primerBlockH + 2;
         const gcMid = gcYBase + gcH / 2;
 
         // Baseline
@@ -3512,6 +3897,7 @@
     const svg = $linearSvg;
     let hoveredIdx = -1;
     let hoveredMarkerIdx = -1;
+    let hoveredPrimerIdx = -1;
     let bbHovered = false;
 
     svg.addEventListener('click', e => {
@@ -3521,6 +3907,8 @@
       if (idx >= 0) { e.stopPropagation(); selectFeature(idx); return; }
       const mIdx = getMarkerIdx(e.target);
       if (mIdx >= 0) { e.stopPropagation(); selectMarker(mIdx); return; }
+      const pIdx = getPrimerIdx(e.target);
+      if (pIdx >= 0) { e.stopPropagation(); selectPrimer(pIdx); return; }
     });
 
     svg.addEventListener('mouseover', e => {
@@ -3547,10 +3935,18 @@
         if (!tooltipPinned) { const m = markers[mIdx]; if (m) showTooltip(e, { name: m.name, start: m.position, end: m.position, type: 'marker', enzyme: m.enzyme }); }
         return;
       }
+      const pIdx = getPrimerIdx(e.target);
+      if (pIdx >= 0 && pIdx !== hoveredPrimerIdx) {
+        clearHovers();
+        hoveredPrimerIdx = pIdx;
+        svg.querySelectorAll(`.primer-group[data-primer-idx="${pIdx}"]`).forEach(s => s.classList.add('primer-hover'));
+        if (!tooltipPinned) { const pt = _primerTooltipData(pIdx, e.target); if (pt) showTooltip(e, pt); }
+        return;
+      }
     });
 
     svg.addEventListener('mousemove', e => {
-      if (hoveredIdx >= 0 || hoveredMarkerIdx >= 0) moveTooltip(e);
+      if (hoveredIdx >= 0 || hoveredMarkerIdx >= 0 || hoveredPrimerIdx >= 0) moveTooltip(e);
     });
 
     svg.addEventListener('mouseout', e => {
@@ -3566,6 +3962,10 @@
       if (hoveredMarkerIdx >= 0) {
         const mIdx = getMarkerIdx(e.relatedTarget);
         if (mIdx !== hoveredMarkerIdx) { clearMarkerHover(); }
+      }
+      if (hoveredPrimerIdx >= 0) {
+        const pIdx = getPrimerIdx(e.relatedTarget);
+        if (pIdx !== hoveredPrimerIdx) { clearPrimerHover(); }
       }
     });
 
@@ -3595,7 +3995,14 @@
         hideTooltip();
       }
     }
-    function clearHovers() { clearFeatureHover(); clearMarkerHover(); }
+    function clearPrimerHover() {
+      if (hoveredPrimerIdx >= 0) {
+        svg.querySelectorAll(`.primer-group[data-primer-idx="${hoveredPrimerIdx}"]`).forEach(s => s.classList.remove('primer-hover'));
+        hoveredPrimerIdx = -1;
+        hideTooltip();
+      }
+    }
+    function clearHovers() { clearFeatureHover(); clearMarkerHover(); clearPrimerHover(); }
   })();
 
   // Patch render to also update linear view when active, with error boundary
@@ -3629,10 +4036,30 @@
     return g ? parseInt(g.dataset.markerIdx) : -1;
   }
 
+  function getPrimerIdx(el) {
+    if (!el) return -1;
+    const g = el.closest('.primer-group');
+    return g ? parseInt(g.dataset.primerIdx) : -1;
+  }
+
+  function _primerTooltipData(pIdx, el) {
+    const p = primers[pIdx];
+    if (!p) return null;
+    const bIdx = el ? parseInt(el.closest('.primer-group')?.dataset.bindIdx || '0') : 0;
+    const hits = findPrimerBindings(p.seq, getSequence(), viewMode !== 'linear', 12);
+    const b = hits[bIdx] || hits[0] || null;
+    return {
+      name: p.name, type: 'primer', primerSeq: p.seq,
+      start: b ? b.start : 0, end: b ? b.end : 0,
+      strand: b ? b.strand : 1, binding: b
+    };
+  }
+
   (function() {
     const svg = $svg;
     let hoveredIdx = -1;
     let hoveredMarkerIdx = -1;
+    let hoveredPrimerIdx = -1;
     let bbHovered = false;
     let tickHovered = false;
     let centerHovered = false;
@@ -3648,6 +4075,8 @@
       if (idx >= 0) { e.stopPropagation(); selectFeature(idx); return; }
       const mIdx = getMarkerIdx(e.target);
       if (mIdx >= 0) { e.stopPropagation(); selectMarker(mIdx); return; }
+      const pIdx = getPrimerIdx(e.target);
+      if (pIdx >= 0) { e.stopPropagation(); selectPrimer(pIdx); return; }
       const tickHit = e.target.closest('.tick-hit');
       if (tickHit) { e.stopPropagation(); openTickCtxMenu(e); return; }
       const bbHit = e.target.closest('.backbone-hit');
@@ -3671,6 +4100,14 @@
         hoveredMarkerIdx = mIdx;
         svg.querySelectorAll(`.marker-group[data-marker-idx="${mIdx}"]`).forEach(s => s.classList.add('marker-hover'));
         if (!tooltipPinned) { const m = markers[mIdx]; if (m) showTooltip(e, { name: m.name, start: m.position, end: m.position, type: 'marker', enzyme: m.enzyme }); }
+        return;
+      }
+      const pIdx = getPrimerIdx(e.target);
+      if (pIdx >= 0 && pIdx !== hoveredPrimerIdx) {
+        clearAllHovers();
+        hoveredPrimerIdx = pIdx;
+        svg.querySelectorAll(`.primer-group[data-primer-idx="${pIdx}"]`).forEach(s => s.classList.add('primer-hover'));
+        if (!tooltipPinned) { const pt = _primerTooltipData(pIdx, e.target); if (pt) showTooltip(e, pt); }
         return;
       }
       if (e.target.closest('.tick-hit') && !tickHovered) {
@@ -3701,7 +4138,7 @@
     });
 
     svg.addEventListener('mousemove', e => {
-      if (hoveredIdx >= 0 || hoveredMarkerIdx >= 0) moveTooltip(e);
+      if (hoveredIdx >= 0 || hoveredMarkerIdx >= 0 || hoveredPrimerIdx >= 0) moveTooltip(e);
     });
 
     svg.addEventListener('mouseout', e => {
@@ -3712,6 +4149,10 @@
       if (hoveredMarkerIdx >= 0) {
         const mIdx = getMarkerIdx(e.relatedTarget);
         if (mIdx !== hoveredMarkerIdx) clearMarkerHover();
+      }
+      if (hoveredPrimerIdx >= 0) {
+        const pIdx = getPrimerIdx(e.relatedTarget);
+        if (pIdx !== hoveredPrimerIdx) clearPrimerHover();
       }
       if (tickHovered && !e.relatedTarget?.closest?.('.tick-hit')) {
         tickHovered = false;
@@ -3753,9 +4194,18 @@
       }
     }
 
+    function clearPrimerHover() {
+      if (hoveredPrimerIdx >= 0) {
+        svg.querySelectorAll(`.primer-group[data-primer-idx="${hoveredPrimerIdx}"]`).forEach(s => s.classList.remove('primer-hover'));
+        hoveredPrimerIdx = -1;
+        hideTooltip();
+      }
+    }
+
     function clearAllHovers() {
       clearFeatureHover();
       clearMarkerHover();
+      clearPrimerHover();
       if (tickHovered) {
         tickHovered = false;
         svg.querySelectorAll('.tick-hover-ring').forEach(r => r.classList.remove('visible'));
@@ -4897,6 +5347,7 @@
   const tooltip = $('tooltip');
   function showTooltip(e, f) {
     const isMarker = f.type === 'marker';
+    const isPrimer = f.type === 'primer' && f.primerSeq;
 
     // Name + type badge
     const nameEl = tooltip.querySelector('.tt-name');
@@ -4912,7 +5363,21 @@
     const seqEl = tooltip.querySelector('.tt-seq');
     const proteinEl = tooltip.querySelector('.tt-protein');
 
-    if (isMarker) {
+    if (isPrimer) {
+      const b = f.binding;
+      const pSeq = cleanDnaSeq(f.primerSeq);
+      const gc = calcGcPct(pSeq).toFixed(1);
+      const tm = b ? `${b.annealTm.toFixed(1)}\u00b0C` : `${calcPrimerTm(pSeq).toFixed(1)}\u00b0C`;
+      metaEl.textContent = `${b ? (b.strand === 1 ? 'Fwd (+)' : 'Rev (\u2212)') : 'Primer'} \u00b7 ${pSeq.length} nt \u00b7 Tm ${tm} \u00b7 GC ${gc}%`;
+      rangeEl.textContent = b
+        ? `Binds ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()} (${b.annealLen} nt anneal${b.tailLen > 0 ? ` + ${b.tailLen} nt 5\u2032 tail` : ''})`
+        : 'Unbound on current sequence';
+      seqEl.textContent = b && b.tailLen > 0
+        ? `5\u2032-[${b.tailSeq.toLowerCase()}]${b.annealSeq}-3\u2032`
+        : `5\u2032-${pSeq}-3\u2032`;
+      seqEl.classList.add('visible');
+      proteinEl.classList.remove('visible');
+    } else if (isMarker) {
       metaEl.textContent = '';
       const posSpan = document.createElement('span');
       posSpan.textContent = 'Position: ' + f.start + ' bp';
@@ -5484,6 +5949,13 @@
       if (idx >= 0 && idx < features.length) selectFeature(idx);
     });
 
+    $('feat-ctx-set-origin')?.addEventListener('click', () => {
+      const idx = _featCtxIdx;
+      const f = features[idx];
+      dismissFeatCtxMenu();
+      if (f) setPlasmidOrigin(f.start);
+    });
+
     $('feat-ctx-duplicate').addEventListener('click', () => {
       const idx = _featCtxIdx;
       dismissFeatCtxMenu();
@@ -6051,18 +6523,19 @@
   })();
 
   // Click on empty SVG area deselects
-  // Deselect feature/marker when clicking anywhere outside editing-related UI
+  // Deselect feature/marker/primer when clicking anywhere outside editing-related UI
   document.addEventListener('click', e => {
-    if (selectedIdx < 0 && selectedMarkerIdx < 0) return;
+    if (selectedIdx < 0 && selectedMarkerIdx < 0 && selectedPrimerIdx < 0) return;
     // Don't deselect if clicking inside these areas
-    if (e.target.closest('.feature-arc') || e.target.closest('.marker-group')) return;
-    if (e.target.closest('#feature-list') || e.target.closest('#marker-list') || e.target.closest('#feature-search-wrap')) return;
+    if (e.target.closest('.feature-arc') || e.target.closest('.marker-group') || e.target.closest('.primer-group')) return;
+    if (e.target.closest('#feature-list') || e.target.closest('#marker-list') || e.target.closest('#primer-list') || e.target.closest('#feature-search-wrap')) return;
     if (e.target.closest('.popover') || e.target.closest('.modal')) return;
     if (e.target.closest('.center-hit') || e.target.closest('.tick-hit')) return;
     if (e.target.closest('.backbone-hit') || e.target.closest('.ring-hit')) return;
     if (e.target.closest('#tab-ctx-menu') || e.target.closest('#close-confirm')) return;
     if (selectedIdx >= 0) deselectFeature();
     if (selectedMarkerIdx >= 0) deselectMarker();
+    if (selectedPrimerIdx >= 0 && typeof deselectPrimer === 'function') deselectPrimer();
   });
 
   // --- Markers ---
@@ -6093,6 +6566,7 @@
   function selectMarker(idx) {
     if (idx < 0 || idx >= markers.length) return;
     if (selectedIdx >= 0) deselectFeature();
+    if (selectedPrimerIdx >= 0 && typeof deselectPrimer === 'function') deselectPrimer();
     if ($panel.classList.contains('re-expanded')) closeReModal();
     closeAllPopovers();
     ensurePanelSectionsVisible();
@@ -6545,6 +7019,11 @@
       el.removeAttribute('data-marker-idx');
       el.style.cursor = '';
     });
+    clone.querySelectorAll('.primer-group').forEach(el => {
+      el.removeAttribute('data-primer-idx');
+      el.removeAttribute('data-bind-idx');
+      el.style.cursor = '';
+    });
     clone.querySelectorAll('.center-name-text').forEach(el => {
       el.removeAttribute('class');
       el.removeAttribute('style');
@@ -6959,7 +7438,7 @@
     gb += `COMMENT     Exported from PlasmidStudio.\n`;
 
     // FEATURES
-    if (features.length > 0) {
+    if (features.length > 0 || (primers.length > 0 && seq)) {
       gb += `FEATURES             Location/Qualifiers\n`;
 
       const typeReverseMap = {
@@ -6988,6 +7467,20 @@
         if (f.color) {
           gb += `                     /ApEinfo_fwdcolor="${f.color}"\n`;
           gb += `                     /ApEinfo_revcolor="${f.color}"\n`;
+        }
+      }
+      // Export bound primers as primer_bind features
+      if (primers.length > 0 && seq) {
+        for (const p of primers) {
+          if (p.visible === false || !p.seq) continue;
+          const hits = findPrimerBindings(p.seq, seq, viewMode !== 'linear', 12);
+          for (const b of hits) {
+            let loc = b.end >= b.start ? `${b.start}..${b.end}` : `join(${b.start}..${total},1..${b.end})`;
+            if (b.strand === -1) loc = `complement(${loc})`;
+            gb += `     ${'primer_bind'.padEnd(16)}${loc}\n`;
+            gb += `                     /label="${p.name}"\n`;
+            gb += `                     /note="sequence: ${cleanDnaSeq(p.seq)}"\n`;
+          }
         }
       }
     }
@@ -7098,6 +7591,15 @@
         return o;
       });
     }
+    // Primers
+    if (state.primers && state.primers.length) {
+      s.pr = state.primers.map(p => {
+        const o = { n: p.name, s: p.seq };
+        if (p.color && p.color !== '#7c3aed') o.c = p.color;
+        if (p.visible === false) o.v = false;
+        return o;
+      });
+    }
     // Config - only include non-default values
     s.pn = state.plasmidName;
     s.sl = state.seqLength;
@@ -7138,6 +7640,12 @@
       }
       return m;
     });
+    state.primers = Array.isArray(s.pr) ? s.pr.map(o => ({
+      name: o.n || o.name || 'Primer',
+      seq: cleanDnaSeq(o.s || o.seq || ''),
+      color: o.c || o.color || '#7c3aed',
+      visible: o.v !== false && o.visible !== false
+    })).filter(p => p.seq.length >= 10) : [];
     state.plasmidName = s.pn || 'Untitled';
     state.seqLength = s.sl || '3000';
     state.inputMode = s.im || 'length';
@@ -7197,6 +7705,7 @@
     let isCircular = true;
     let name = '';
     const featureList = [];
+    const primerList = [];
     const strandMap = { '0': 0, '1': 1, '2': -1, '3': 0 };
     while (offset < buffer.byteLength) {
       const blockType = bytes[offset];
@@ -7212,7 +7721,23 @@
         isCircular = (props & 0x01) !== 0;
         sequence = String.fromCharCode(...bytes.slice(offset + 1, offset + blockSize));
       } else if (blockType === 5) {
-        // Primers - skip
+        // Primers block (XML)
+        try {
+          const xml = new TextDecoder().decode(bytes.slice(offset, offset + blockSize));
+          const doc = new DOMParser().parseFromString(xml, 'text/xml');
+          doc.querySelectorAll('Primers > Primer').forEach(pe => {
+            const pName = (pe.getAttribute('name') || 'Primer').trim().slice(0, 60);
+            const pSeq = cleanDnaSeq(pe.getAttribute('sequence') || '');
+            if (pSeq.length >= 10) {
+              primerList.push({
+                name: pName,
+                seq: pSeq,
+                color: pe.getAttribute('color') || '#7c3aed',
+                visible: true
+              });
+            }
+          });
+        } catch (_) {}
       } else if (blockType === 6) {
         // Notes block (XML) - try to extract name
         try {
@@ -7271,7 +7796,7 @@
       }
       offset += blockSize;
     }
-    return { name, sequence, features: featureList, isCircular };
+    return { name, sequence, features: featureList, primers: primerList, isCircular };
   }
 
   // GenBank parser: extracts LOCUS name, sequence, and FEATURES
@@ -7282,7 +7807,7 @@
     const records = text.split(/^\/\/\s*$/m).filter(r => r.trim());
     const record = records[0] || text;
 
-    const result = { name: '', sequence: '', features: [] };
+    const result = { name: '', sequence: '', features: [], primers: [] };
 
     // LOCUS line - first word after LOCUS on the same line is the name
     const locusMatch = record.match(/^LOCUS[ \t]+(\S+)/m);
@@ -7415,6 +7940,27 @@
         else if (noteColor) color = noteColor[1];
         else if (labelColor) color = labelColor[1];
 
+        // Import primer_bind entries into Primers tab when sequence is available
+        if (fe.key === 'primer_bind' && result.sequence) {
+          const noteSeqMatch = (fe.qualifiers.note || '').match(/sequence:\s*([ATCGatcg\s]+)/i);
+          let pSeq = noteSeqMatch ? cleanDnaSeq(noteSeqMatch[1]) : '';
+          if (pSeq.length < 10) {
+            const rawSlice = end >= start
+              ? result.sequence.slice(start - 1, end)
+              : result.sequence.slice(start - 1) + result.sequence.slice(0, end);
+            pSeq = cleanDnaSeq(isComplement ? revComp(rawSlice) : rawSlice);
+          }
+          if (pSeq.length >= 10) {
+            result.primers.push({
+              name: cleanName,
+              seq: pSeq,
+              color: color || '#7c3aed',
+              visible: true
+            });
+            continue;
+          }
+        }
+
         result.features.push({
           name: cleanName,
           type: type,
@@ -7479,6 +8025,14 @@
         return true;
       });
     }
+    if (Array.isArray(s.primers)) {
+      s.primers = s.primers.filter(p => p && typeof p.seq === 'string' && cleanDnaSeq(p.seq).length >= 10).map(p => ({
+        name: (p.name || 'Primer').toString().slice(0, 60),
+        seq: cleanDnaSeq(p.seq),
+        color: p.color || '#7c3aed',
+        visible: p.visible !== false
+      }));
+    }
     return warnings;
   }
 
@@ -7495,6 +8049,7 @@
         s.inputMode = 'sequence';
       }
       if (sg.features.length > 0) s.features = sg.features;
+      if (sg.primers && sg.primers.length > 0) s.primers = sg.primers;
       s.markers = [];
     } else if (ext === 'json') {
       s = JSON.parse(text);
@@ -7509,6 +8064,7 @@
         s.inputMode = 'sequence';
       }
       if (gb.features.length > 0) s.features = gb.features;
+      if (gb.primers && gb.primers.length > 0) s.primers = gb.primers;
       s.markers = [];
     } else if (ext === 'fasta' || ext === 'fa' || ext === 'fna' || ext === 'fsa' || text.startsWith('>')) {
       const fa = parseFasta(text);
@@ -7611,6 +8167,7 @@
     const tag = e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if ($('digest-modal')?.classList.contains('open')) return;
+    if ($('cloning-modal')?.classList.contains('open')) return;
 
     // --- Sidebar list keyboard navigation ---
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -7700,6 +8257,7 @@
       }
       if (selectedIdx >= 0) { deselectFeature(); }
       else if (selectedMarkerIdx >= 0) { deselectMarker(); }
+      else if (selectedPrimerIdx >= 0) { deselectPrimer(); }
       // Close all popovers and context menus
       closeAllPopovers();
       if (cepPopover.classList.contains('open')) closeCenterEditPopover();
@@ -7751,6 +8309,12 @@
       return;
     }
 
+    if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (typeof openCloningModal === 'function') openCloningModal();
+      return;
+    }
+
     if (e.key === 'r' || e.key === 'R') {
       if (mapRotation !== 0) {
         pushUndo();
@@ -7784,6 +8348,16 @@
           render();
           renderMarkerList();
         });
+      } else if (selectedPrimerIdx >= 0) {
+        const p = primers[selectedPrimerIdx];
+        const di = selectedPrimerIdx;
+        showConfirm(`Delete primer <strong>${escHtml(p.name)}</strong>?`, () => {
+          pushUndo();
+          primers.splice(di, 1);
+          deselectPrimer();
+          render();
+          renderPrimerList();
+        });
       }
     }
   });
@@ -7801,7 +8375,7 @@
 
   function getBlankState(name, seqLen) {
     return {
-      features: [], markers: [],
+      features: [], markers: [], primers: [],
       inputMode: 'length',
       R: 220, trackW: 28, trackSpacing: 30,
       bbCfg: { fill:'#e2e8f0', edge:'#cbd5e1', edgeWidth:1, opacity:1 },
@@ -7894,6 +8468,7 @@
     // Close RE panel or digest modal if open when switching plasmids
     if ($panel.classList.contains('re-expanded')) closeReModal();
     if ($('digest-modal')?.classList.contains('open') && typeof closeDigestModal === 'function') closeDigestModal();
+    if ($('cloning-modal')?.classList.contains('open') && typeof closeCloningModal === 'function') closeCloningModal();
     activeProjectIdx = idx;
     restoreState(projects[idx].state);
     undoStack = projects[idx].undoStack ? [...projects[idx].undoStack] : [];
@@ -10609,6 +11184,1964 @@
   bindFragInteractions(digestGelSvg, '[data-frag-id]');
   bindFragInteractions(digestFragTbody, 'tr[data-frag-id]');
 
+  // --- Dedicated Primers Tab Controller ---
+  const $primerList = $('primer-list');
+  const $pName = $('p-name');
+  const $pSeq = $('p-seq');
+  const $pColor = $('p-color');
+  const $pSeqPreview = $('p-seq-preview');
+  const $addPrimerError = $('add-primer-error');
+  const $pShowAll = $('p-show-all');
+
+  function _updatePrimerInputPreview() {
+    if (!$pSeqPreview) return;
+    const raw = cleanDnaSeq($pSeq.value);
+    if (!raw.length) { $pSeqPreview.innerHTML = ''; return; }
+    const tm = calcPrimerTm(raw);
+    const gc = calcGcPct(raw);
+    const seq = getSequence();
+    let bindHtml = '';
+    if (seq.length > 0 && raw.length >= 10) {
+      const hits = findPrimerBindings(raw, seq, viewMode !== 'linear', 12);
+      if (hits.length > 0) {
+        const b = hits[0];
+        const dir = b.strand === 1 ? 'Fwd (+)' : 'Rev (\u2212)';
+        bindHtml = ` &middot; <span class="p-bind-ok">${hits.length === 1 ? `Binds ${dir} ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()}` : `${hits.length} binding sites`} (Anneal T<sub>m</sub> ${b.annealTm.toFixed(1)}&deg;C${b.tailLen > 0 ? `, +${b.tailLen} nt tail` : ''})</span>`;
+      } else {
+        bindHtml = ' &middot; <span class="p-bind-none">No binding site found</span>';
+      }
+    } else if (seq.length === 0) {
+      bindHtml = ' &middot; <span class="p-bind-none">Load a DNA sequence to auto-bind on map</span>';
+    }
+    $pSeqPreview.innerHTML = `<strong>${raw.length} nt</strong> &middot; GC ${gc.toFixed(1)}% &middot; T<sub>m</sub> ${tm.toFixed(1)}&deg;C${bindHtml}`;
+  }
+
+  $pSeq?.addEventListener('input', _updatePrimerInputPreview);
+
+  $pShowAll?.addEventListener('change', () => {
+    showPrimersOnMap = !!$pShowAll.checked;
+    render();
+  });
+
+  function showPrimerError(msg) {
+    if (!$addPrimerError) return;
+    $addPrimerError.textContent = msg;
+    $addPrimerError.style.display = 'block';
+  }
+
+  function deselectPrimer() {
+    selectedPrimerIdx = -1;
+    renderPrimerList();
+    render();
+  }
+
+  function selectPrimer(idx) {
+    if (idx < 0 || idx >= primers.length) return;
+    if (selectedPrimerIdx === idx) { deselectPrimer(); return; }
+    if (selectedIdx >= 0) deselectFeature();
+    if (selectedMarkerIdx >= 0) deselectMarker();
+    if ($panel.classList.contains('re-expanded')) closeReModal();
+    closeAllPopovers();
+    ensurePanelSectionsVisible();
+    collapseGcTrack();
+    selectedPrimerIdx = idx;
+    if (!$('primers-tab').classList.contains('active')) switchTab('primers-tab');
+    renderPrimerList();
+    render();
+    const selEl = $primerList.querySelector('li.selected');
+    if (selEl) scrollIntoPane(selEl, 'nearest');
+  }
+
+  function renderPrimerList() {
+    if (!$primerList) return;
+    $primerList.innerHTML = '';
+    const seq = getSequence();
+    const isCirc = viewMode !== 'linear';
+
+    if (primers.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'empty-state';
+      li.innerHTML = '<span>No primers yet. Paste a 5&prime;&rarr;3&prime; primer above or design primers in <strong>Cloning Studio</strong>.</span>';
+      $primerList.appendChild(li);
+      return;
+    }
+
+    primers.forEach((p, idx) => {
+      const pSeq = cleanDnaSeq(p.seq);
+      const hits = seq.length > 0 ? findPrimerBindings(pSeq, seq, isCirc, 12) : [];
+      const b = hits[0] || null;
+      const isHidden = p.visible === false;
+      const isSelected = idx === selectedPrimerIdx;
+
+      const li = document.createElement('li');
+      li.dataset.pidx = idx;
+      if (isHidden) li.classList.add('hidden-item');
+      if (isSelected) li.classList.add('selected');
+
+      const bindBadge = b
+        ? `<span class="primer-badge bound">${b.strand === 1 ? '\u2192' : '\u2190'} ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()}${hits.length > 1 ? ` (\u00d7${hits.length})` : ''}</span>`
+        : `<span class="primer-badge unbound">Unbound</span>`;
+      const tmText = b ? `${b.annealTm.toFixed(1)}\u00b0C` : `${calcPrimerTm(pSeq).toFixed(1)}\u00b0C`;
+      const tailInfo = b && b.tailLen > 0 ? ` \u00b7 +${b.tailLen} tail` : '';
+
+      const eyeOffSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+      const eyeOnSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+      li.innerHTML = `
+        <span class="swatch" style="background:${p.color || '#7c3aed'}"></span>
+        <span class="fname">
+          <div>${escHtml(p.name)}</div>
+          <div class="primer-meta-line">${bindBadge}<span>${pSeq.length} nt \u00b7 ${tmText}${tailInfo}</span></div>
+        </span>
+        <button class="btn-vis${isHidden ? ' is-hidden' : ''}" title="${isHidden ? 'Show' : 'Hide'} primer" aria-label="${isHidden ? 'Show' : 'Hide'} ${escHtml(p.name)}">${isHidden ? eyeOffSvg : eyeOnSvg}</button>
+        <button class="btn-dup" title="Copy 5\u2032\u21923\u2032 sequence" aria-label="Copy sequence">&#128203;</button>
+        <button class="btn-danger" title="Delete primer" aria-label="Delete ${escHtml(p.name)}">&times;</button>
+      `;
+
+      li.addEventListener('click', e => {
+        if (e.target.closest('button')) return;
+        selectPrimer(idx);
+      });
+      li.querySelector('.btn-vis').addEventListener('click', e => {
+        e.stopPropagation();
+        pushUndo();
+        p.visible = p.visible === false ? true : false;
+        renderPrimerList();
+        render();
+      });
+      li.querySelector('.btn-dup').addEventListener('click', e => {
+        e.stopPropagation();
+        copyToClipboard(pSeq);
+        showToast(`Copied ${p.name} (5\u2032\u21923\u2032, ${pSeq.length} nt)`, 'success');
+      });
+      li.querySelector('.btn-danger').addEventListener('click', e => {
+        e.stopPropagation();
+        showConfirm(`Delete primer <strong>${escHtml(p.name)}</strong>?`, () => {
+          pushUndo();
+          primers.splice(idx, 1);
+          if (selectedPrimerIdx === idx) selectedPrimerIdx = -1;
+          else if (selectedPrimerIdx > idx) selectedPrimerIdx--;
+          renderPrimerList();
+          render();
+        });
+      });
+
+      $primerList.appendChild(li);
+
+      if (isSelected) {
+        const editLi = document.createElement('li');
+        editLi.className = 'inline-edit';
+        const gc = calcGcPct(pSeq).toFixed(1);
+        const fullTm = calcPrimerTm(pSeq).toFixed(1);
+        const detailHtml = b
+          ? `Anneal: ${b.annealLen} nt (T<sub>m</sub> ${b.annealTm.toFixed(1)}&deg;C) &middot; Full T<sub>m</sub> ${fullTm}&deg;C &middot; GC ${gc}%`
+          : `Full T<sub>m</sub> ${fullTm}&deg;C &middot; GC ${gc}% &middot; Unbound`;
+        editLi.innerHTML = `
+          <label>Name</label>
+          <input type="text" class="pe-name" value="${escHtml(p.name)}" maxlength="60">
+          <label>Sequence (5&prime; &rarr; 3&prime;)</label>
+          <textarea class="pe-seq" rows="2" spellcheck="false" style="font-family:'SF Mono','Consolas',monospace;font-size:11px">${escHtml(pSeq)}</textarea>
+          <div class="pe-detail" style="font-size:10.5px;color:var(--text-muted);margin:-4px 0 8px">${detailHtml}</div>
+          <div class="two-col">
+            <div><label>Color</label><input type="color" class="pe-color" value="${p.color || '#7c3aed'}"></div>
+            <div style="display:flex;align-items:flex-end;gap:4px">
+              <button class="btn-sm btn-secondary pe-copy" style="flex:1;height:34px">Copy 5&prime;&rarr;3&prime;</button>
+              <button class="btn-sm btn-secondary pe-done" style="height:34px">Done</button>
+            </div>
+          </div>
+        `;
+        const nameIn = editLi.querySelector('.pe-name');
+        const seqIn = editLi.querySelector('.pe-seq');
+        const colIn = editLi.querySelector('.pe-color');
+        const detailEl = editLi.querySelector('.pe-detail');
+        const applyEdit = () => {
+          pushUndoDebounced();
+          p.name = nameIn.value.trim() || p.name;
+          const cleaned = cleanDnaSeq(seqIn.value);
+          if (cleaned.length > 0) p.seq = cleaned;
+          p.color = colIn.value;
+          // Live-update header row & inline metrics
+          const curSeq = cleanDnaSeq(p.seq);
+          const curHits = seq.length > 0 ? findPrimerBindings(curSeq, seq, isCirc, 12) : [];
+          const cb = curHits[0] || null;
+          const sw = li.querySelector('.swatch');
+          if (sw) sw.style.background = p.color || '#7c3aed';
+          const nameDiv = li.querySelector('.fname > div');
+          if (nameDiv) nameDiv.textContent = p.name;
+          const metaDiv = li.querySelector('.primer-meta-line');
+          if (metaDiv) {
+            const cBadge = cb
+              ? `<span class="primer-badge bound">${cb.strand === 1 ? '\u2192' : '\u2190'} ${cb.start.toLocaleString()}\u2013${cb.end.toLocaleString()}${curHits.length > 1 ? ` (\u00d7${curHits.length})` : ''}</span>`
+              : `<span class="primer-badge unbound">Unbound</span>`;
+            const cTm = cb ? `${cb.annealTm.toFixed(1)}\u00b0C` : `${calcPrimerTm(curSeq).toFixed(1)}\u00b0C`;
+            const cTail = cb && cb.tailLen > 0 ? ` \u00b7 +${cb.tailLen} tail` : '';
+            metaDiv.innerHTML = `${cBadge}<span>${curSeq.length} nt \u00b7 ${cTm}${cTail}</span>`;
+          }
+          if (detailEl) {
+            const cGc = calcGcPct(curSeq).toFixed(1);
+            const cFullTm = calcPrimerTm(curSeq).toFixed(1);
+            detailEl.innerHTML = cb
+              ? `Anneal: ${cb.annealLen} nt (T<sub>m</sub> ${cb.annealTm.toFixed(1)}&deg;C) &middot; Full T<sub>m</sub> ${cFullTm}&deg;C &middot; GC ${cGc}%`
+              : `Full T<sub>m</sub> ${cFullTm}&deg;C &middot; GC ${cGc}% &middot; Unbound`;
+          }
+          scheduleRender();
+          saveAllProjects();
+        };
+        nameIn.addEventListener('input', applyEdit);
+        seqIn.addEventListener('input', applyEdit);
+        colIn.addEventListener('input', applyEdit);
+        editLi.querySelector('.pe-copy').addEventListener('click', () => {
+          copyToClipboard(cleanDnaSeq(p.seq));
+          showToast(`Copied ${p.name}`, 'success');
+        });
+        editLi.querySelector('.pe-done').addEventListener('click', deselectPrimer);
+        $primerList.appendChild(editLi);
+      }
+    });
+  }
+
+  $('add-primer-btn')?.addEventListener('click', () => {
+    if ($addPrimerError) $addPrimerError.style.display = 'none';
+    const name = ($pName.value || '').trim() || `Primer ${primers.length + 1}`;
+    const seq = cleanDnaSeq($pSeq.value);
+    if (seq.length < 10) {
+      showPrimerError('Enter a valid DNA primer sequence (at least 10 A/T/C/G bases).');
+      return;
+    }
+    pushUndo();
+    primers.push({ name, seq, color: $pColor.value || '#7c3aed', visible: true });
+    $pName.value = '';
+    $pSeq.value = '';
+    _updatePrimerInputPreview();
+    renderPrimerList();
+    render();
+    saveAllProjects();
+    showToast(`Added primer "${name}" (${seq.length} nt)`, 'success');
+  });
+
+  // --- Cloning Studio: NEB HiFi (Gibson Assembly) & Golden Gate Assembly ---
+  const cloningModal = $('cloning-modal');
+  const cloningSubtitle = $('cloning-subtitle');
+  const clFragmentsList = $('cl-fragments-list');
+  const clGgOverhangsWrap = $('cl-gg-overhangs-wrap');
+  const clGgOhGrid = $('cl-gg-oh-grid');
+  const clAssemblySvg = $('cl-assembly-svg');
+  const clResultBadge = $('cl-result-badge');
+  const clDiagBody = $('cl-diag-body');
+  const clPrimersTbody = $('cl-primers-tbody');
+  const clPrimersTitle = $('cl-primers-title');
+  const clOpenProductBtn = $('cl-open-product-btn');
+  const clCopyPrimersBtn = $('cl-copy-primers-btn');
+  const clCopyDesignedBtn = $('cl-copy-designed-to-test');
+  const clProductName = $('cl-product-name');
+
+  const CLONING_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#0ea5e9', '#8b5cf6', '#f97316'];
+
+  // High-fidelity non-palindromic Golden Gate overhang pools (Potapov et al. 2018)
+  const GG_OVERHANGS_4 = [
+    'GGAG', 'TACT', 'AATG', 'GCTT', 'CGCT', 'TGCC', 'ACTA', 'CAGA',
+    'GTAA', 'TTCG', 'AGCG', 'CTCA', 'GACC', 'TCAG', 'ATAC', 'CCGA'
+  ];
+  const GG_OVERHANGS_3 = ['ATG', 'GCA', 'TAC', 'CGT', 'AGT', 'GGA', 'TCA', 'CTG', 'AAC', 'CCG'];
+  const GG_SPACERS = ['AAGCAA', 'TTGCAT', 'GCTAGA', 'CGTACT', 'TGACGA', 'CATGCT'];
+
+  let _cloningState = {
+    method: 'hifi',        // 'hifi' | 'goldengate'
+    mode: 'design',        // 'design' | 'test'
+    hifiOverlap: 20,
+    hifiTm: 60,
+    hifiSplit: 'balanced', // 'balanced' | 'insert'
+    ggEnzyme: 'BsaI',
+    ggTm: 60,
+    ggSpacerLen: 6,
+    ggCustomOh: [],        // optional user-edited junction overhangs
+    vector: {
+      source: 'tab',       // 'tab' | 'paste'
+      tabIdx: 0,
+      pasteName: 'Vector',
+      pasteSeq: '',
+      linMethod: 'pcr',    // 'pcr' | 'digest'
+      insertPos: 397,
+      deleteEnd: 0,
+      enz1: '',
+      enz2: '',
+      userFwd: '',
+      userRev: ''
+    },
+    inserts: [
+      {
+        id: 1,
+        source: 'paste',   // 'tab' | 'paste'
+        tabIdx: 0,
+        regionMode: 'full', // 'full' | 'feature' | 'range'
+        featureIdx: 0,
+        rangeStart: 1,
+        rangeEnd: 500,
+        orientation: 1,    // 1 = fwd, -1 = revcomp
+        pasteName: 'Insert 1',
+        pasteSeq: '',
+        userFwd: '',
+        userRev: ''
+      }
+    ],
+    nextInsertId: 2,
+    lastResult: null,
+    lastDesignedPrimers: null // cached from last design run for "Fill from Designed"
+  };
+
+  function _getOpenTabsWithSeq() {
+    const out = [];
+    projects.forEach((p, idx) => {
+      try {
+        const s = idx === activeProjectIdx ? JSON.parse(captureState()) : JSON.parse(p.state);
+        const seq = cleanDnaSeq(s.seqInput || '');
+        if (seq.length > 0) {
+          out.push({
+            idx,
+            name: s.plasmidName || p.name || `Tab ${idx + 1}`,
+            seq,
+            circular: s.viewMode !== 'linear',
+            features: Array.isArray(s.features) ? s.features : [],
+            primers: Array.isArray(s.primers) ? s.primers : []
+          });
+        }
+      } catch (e) {}
+    });
+    return out;
+  }
+
+  // In silico PCR simulator: finds 3'-anchored fwd & rev primer bindings and synthesizes amplicon with 5' tails
+  function simulatePCR(templateSeq, fwdSeq, revSeq, circular) {
+    const tpl = cleanDnaSeq(templateSeq);
+    const fwd = cleanDnaSeq(fwdSeq);
+    const rev = cleanDnaSeq(revSeq);
+    if (!tpl.length) return { ok: false, error: 'Template DNA sequence is empty.' };
+    if (fwd.length < 10) return { ok: false, error: 'Forward primer must be at least 10 nt.' };
+    if (rev.length < 10) return { ok: false, error: 'Reverse primer must be at least 10 nt.' };
+
+    const isCirc = circular !== undefined ? circular : true;
+    const fwdHits = findPrimerBindings(fwd, tpl, isCirc, 12).filter(h => h.strand === 1);
+    const revHits = findPrimerBindings(rev, tpl, isCirc, 12).filter(h => h.strand === -1);
+
+    if (fwdHits.length === 0) return { ok: false, error: 'Forward primer does not anneal to template (3\u2032 end requires \u226512 nt exact match).' };
+    if (revHits.length === 0) return { ok: false, error: 'Reverse primer does not anneal to template (3\u2032 end requires \u226512 nt exact match).' };
+
+    const warnings = [];
+    if (fwdHits.length > 1) warnings.push(`Forward primer binds ${fwdHits.length} sites (using longest/first match).`);
+    if (revHits.length > 1) warnings.push(`Reverse primer binds ${revHits.length} sites (using longest/first match).`);
+
+    // Pick best pair (shortest valid amplicon if multiple hits)
+    const fb = fwdHits[0];
+    const rb = revHits[0];
+    const tLen = tpl.length;
+
+    // Template span goes 5'->3' from fb.start (1-based) to rb.end (1-based)
+    let spanSeq = '';
+    let spanStart = fb.start;
+    let spanEnd = rb.end;
+    let wraps = false;
+
+    if (isCirc) {
+      // If spanStart <= spanEnd but the direct span is shorter than either primer's annealing region,
+      // the primers are back-to-back/divergent (with 1+ accidental tail bases matching across the nick)
+      // and PCR amplifies clockwise around the full circle back to spanEnd.
+      if (spanStart <= spanEnd && (spanEnd - spanStart + 1) >= Math.max(fb.annealLen, rb.annealLen)) {
+        spanSeq = tpl.slice(spanStart - 1, spanEnd);
+      } else {
+        wraps = true;
+        spanSeq = tpl.slice(spanStart - 1) + tpl.slice(0, spanEnd);
+      }
+    } else {
+      if (spanStart > spanEnd) {
+        return { ok: false, error: `Primers face outward on linear template (Fwd at ${spanStart}, Rev ends at ${spanEnd}).` };
+      }
+      spanSeq = tpl.slice(spanStart - 1, spanEnd);
+    }
+
+    if (spanSeq.length < Math.min(fb.annealLen, rb.annealLen)) {
+      return { ok: false, error: 'Invalid primer orientation or overlapping amplicon span.' };
+    }
+
+    const amplicon = fb.tailSeq + spanSeq + revComp(rb.tailSeq);
+    return {
+      ok: true,
+      amplicon,
+      spanStart, spanEnd, wraps,
+      fwdTailLen: fb.tailLen,
+      revTailLen: rb.tailLen,
+      fwdBind: fb,
+      revBind: rb,
+      warnings
+    };
+  }
+
+  // Exact Type IIS cleavage for a circular or linear DNA molecule (returns cleaved fragments with top-strand 5' overhang strings)
+  function digestWithTypeIIS(sequence, enzyme, circular) {
+    const seq = cleanDnaSeq(sequence);
+    const seqLen = seq.length;
+    if (!seqLen || !enzyme) return [];
+    const siteLen = enzyme.seq.length;
+    const cut5 = enzyme.cut;
+    const cut3 = enzyme.cut3 != null ? enzyme.cut3 : siteLen - cut5;
+    const ohLen = Math.abs(cut3 - cut5);
+    const is5PrimeOH = cut5 < cut3;
+    const isCirc = circular !== undefined ? circular : false;
+    const maxReach = Math.max(siteLen, Math.abs(cut5), Math.abs(cut3)) + 2;
+    const wrapLen = isCirc && seqLen >= siteLen ? Math.min(maxReach, seqLen - 1) : 0;
+    const searchSeq = wrapLen > 0 ? seq + seq.slice(0, wrapLen) : seq;
+    const baseAt = i => isCirc ? seq[((i % seqLen) + seqLen) % seqLen] : (i >= 0 && i < seqLen ? seq[i] : '');
+    const sliceSeq = (start0, len) => {
+      let s = '';
+      for (let i = 0; i < len; i++) s += baseAt(start0 + i);
+      return s;
+    };
+
+    const events = [];
+    // Forward recognition site: top cut at m + cut5, bottom cut at m + cut3
+    const reF = reToRegex(enzyme.seq);
+    let m;
+    while ((m = reF.exec(searchSeq)) !== null) {
+      if (m.index < seqLen) {
+        const tCut = m.index + cut5;
+        const bCut = m.index + cut3;
+        const lo = Math.min(tCut, bCut);
+        const hi = Math.max(tCut, bCut);
+        if (isCirc || (lo > 0 && hi < seqLen)) {
+          const pos = isCirc ? ((lo % seqLen) + seqLen) % seqLen : lo;
+          events.push({ pos, lo, hi, strand: 1, oh: sliceSeq(lo, ohLen), is5PrimeOH, siteStart: m.index });
+        }
+      }
+      reF.lastIndex = m.index + 1;
+    }
+    // Reverse recognition site: rc(site) at m -> bottom cut at m + siteLen - cut5, top cut at m + siteLen - cut3
+    const rc = revComp(enzyme.seq);
+    if (rc !== enzyme.seq.toUpperCase()) {
+      const reR = reToRegex(rc);
+      while ((m = reR.exec(searchSeq)) !== null) {
+        if (m.index < seqLen) {
+          const tCut = m.index + siteLen - cut3;
+          const bCut = m.index + siteLen - cut5;
+          const lo = Math.min(tCut, bCut);
+          const hi = Math.max(tCut, bCut);
+          if (isCirc || (lo > 0 && hi < seqLen)) {
+            const pos = isCirc ? ((lo % seqLen) + seqLen) % seqLen : lo;
+            events.push({ pos, lo, hi, strand: -1, oh: sliceSeq(lo, ohLen), is5PrimeOH, siteStart: m.index });
+          }
+        }
+        reR.lastIndex = m.index + 1;
+      }
+    }
+
+    // Deduplicate identical cleavage positions and sort ascending
+    const uniqMap = new Map();
+    events.forEach(ev => { if (!uniqMap.has(ev.pos)) uniqMap.set(ev.pos, ev); });
+    const sorted = [...uniqMap.values()].sort((a, b) => a.pos - b.pos);
+    if (sorted.length === 0) return [];
+
+    const frags = [];
+    if (isCirc) {
+      const n = sorted.length;
+      for (let i = 0; i < n; i++) {
+        const cL = sorted[i];
+        const cR = sorted[(i + 1) % n];
+        // Fragment spans from cL.pos (includes left OH of length ohLen) to cR.pos (exclusive of right OH)
+        const totalSpan = n === 1 ? seqLen : ((cR.pos - cL.pos + seqLen) % seqLen);
+        const fullSeq = sliceSeq(cL.pos, totalSpan); // starts with leftOH, followed by core (rightOH is immediately after!)
+        const coreSeq = fullSeq.slice(ohLen);
+        // Check if this fragment still contains an intact recognition site
+        const hasSite = reToRegex(enzyme.seq).test(fullSeq) || reToRegex(rc).test(fullSeq);
+        frags.push({
+          leftOH: cL.oh,
+          rightOH: cR.oh,
+          coreSeq,
+          fullSeq,
+          length: totalSpan,
+          start1: cL.pos + 1,
+          hasSite
+        });
+      }
+    } else {
+      // Linear DNA: cleaved internal fragments lie between consecutive cut events
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const cL = sorted[i];
+        const cR = sorted[i + 1];
+        const totalSpan = cR.pos - cL.pos;
+        if (totalSpan <= ohLen) continue;
+        const fullSeq = seq.slice(cL.pos, cR.pos);
+        const coreSeq = fullSeq.slice(ohLen);
+        const hasSite = reToRegex(enzyme.seq).test(fullSeq) || reToRegex(rc).test(fullSeq);
+        frags.push({
+          leftOH: cL.oh,
+          rightOH: cR.oh,
+          coreSeq,
+          fullSeq,
+          length: totalSpan,
+          start1: cL.pos + 1,
+          hasSite
+        });
+      }
+    }
+    return frags;
+  }
+
+  // Helper: extract features mapped onto a linear slice [start1..end1] (possibly wrapping) of a source tab
+  function _extractSliceFeatures(srcFeatures, srcLen, start1, end1, wraps, orientation) {
+    const sliceLen = wraps
+      ? (start1 === 1 && end1 === srcLen ? srcLen : (srcLen - start1 + 1) + end1)
+      : (end1 - start1 + 1);
+    const pieces = !wraps
+      ? [{ pStart: start1, pEnd: end1, fOffset: 0 }]
+      : (start1 === 1 && end1 === srcLen
+        ? [{ pStart: 1, pEnd: srcLen, fOffset: 0 }]
+        : [{ pStart: start1, pEnd: srcLen, fOffset: 0 }, { pStart: 1, pEnd: end1, fOffset: srcLen - start1 + 1 }]);
+
+    const out = [];
+    (srcFeatures || []).forEach(f => {
+      if (f.visible === false) return;
+      const featSegs = f.start <= f.end ? [[f.start, f.end]] : [[f.start, srcLen], [1, f.end]];
+      const origLen = featSegs.reduce((s, [a, b]) => s + (b - a + 1), 0);
+      const hits = [];
+      pieces.forEach(pc => {
+        featSegs.forEach(([fa, fb]) => {
+          const lo = Math.max(pc.pStart, fa);
+          const hi = Math.min(pc.pEnd, fb);
+          if (lo <= hi) {
+            hits.push([pc.fOffset + (lo - pc.pStart) + 1, pc.fOffset + (hi - pc.pStart) + 1]);
+          }
+        });
+      });
+      if (!hits.length) return;
+      hits.sort((a, b) => a[0] - b[0]);
+      const merged = [hits[0]];
+      for (let i = 1; i < hits.length; i++) {
+        const last = merged[merged.length - 1];
+        if (hits[i][0] <= last[1] + 1) last[1] = Math.max(last[1], hits[i][1]);
+        else merged.push(hits[i]);
+      }
+      merged.forEach(([ns, ne]) => {
+        const clone = JSON.parse(JSON.stringify(f));
+        let s1 = Math.max(1, Math.min(sliceLen, ns));
+        let e1 = Math.max(1, Math.min(sliceLen, ne));
+        if (orientation === -1) {
+          const rs = sliceLen - e1 + 1;
+          const re = sliceLen - s1 + 1;
+          s1 = rs; e1 = re;
+          clone.direction = -(clone.direction || 0);
+        }
+        clone.start = s1;
+        clone.end = e1;
+        if (ne - ns + 1 < origLen && !clone.name.endsWith(' (partial)')) {
+          clone.name = (clone.name + ' (partial)').slice(0, 60);
+        }
+        out.push(clone);
+      });
+    });
+    return out;
+  }
+
+  // Resolve Vector & Insert fragments from _cloningState into concrete DNA sequences + metadata
+  function _resolveCloningFragments() {
+    const tabs = _getOpenTabsWithSeq();
+    const v = _cloningState.vector;
+    let vecTemplate = '', vecName = 'Vector', vecCircular = true, vecFeatures = [], vecPrimers = [];
+    if (v.source === 'tab') {
+      const tab = tabs.find(t => t.idx === v.tabIdx) || tabs[0];
+      if (!tab) return { error: 'No open plasmid with a DNA sequence found. Paste a vector sequence or load a plasmid with sequence.' };
+      vecTemplate = tab.seq;
+      vecName = tab.name;
+      vecCircular = tab.circular;
+      vecFeatures = tab.features;
+      vecPrimers = tab.primers;
+    } else {
+      vecTemplate = cleanDnaSeq(v.pasteSeq);
+      vecName = (v.pasteName || 'Vector').trim();
+      vecCircular = true;
+      if (vecTemplate.length < 30) return { error: 'Vector DNA sequence must be at least 30 bp.' };
+    }
+
+    // Prepare linearized vector backbone
+    const vLen = vecTemplate.length;
+    let vecCore = '', vecStart1 = 1, vecEnd1 = vLen, vecWraps = false, vecIsDigest = (v.linMethod === 'digest');
+    let vecGgLeftOH = null, vecGgRightOH = null;
+
+    if (vecIsDigest) {
+      if (_cloningState.method === 'goldengate') {
+        const ggEnz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme);
+        const ggFrags = digestWithTypeIIS(vecTemplate, ggEnz, vecCircular);
+        if (ggFrags.length === 0) {
+          return { error: `Vector "${vecName}" has no ${ggEnz.name} cut sites for digestion linearization. Switch Vector to PCR linearization or pick an enzyme that cuts the vector.` };
+        }
+        // Prefer the largest fragment that does NOT retain an internal Type IIS site (true destination backbone)
+        const cleanBackbones = ggFrags.filter(f => !f.hasSite).sort((a, b) => b.length - a.length);
+        const chosen = cleanBackbones[0] || ggFrags.slice().sort((a, b) => b.length - a.length)[0];
+        vecCore = chosen.coreSeq; // core without leftOH/rightOH (fullSeq = leftOH + core)
+        vecGgLeftOH = chosen.leftOH;   // 5' overhang at vector start (receives last insert's right end)
+        vecGgRightOH = chosen.rightOH; // 5' overhang at vector end (joins insert 1's left end)
+        vecStart1 = chosen.start1;
+        vecEnd1 = ((chosen.start1 - 1 + chosen.length - 1) % vLen) + 1;
+        vecWraps = vecStart1 > vecEnd1 || chosen.length === vLen;
+      } else {
+        const enzNames = [v.enz1, v.enz2].filter(Boolean);
+        if (enzNames.length === 0) return { error: 'Select at least one restriction enzyme to linearize the vector.' };
+        const dig = computeRestrictionDigest(vecTemplate, enzNames, vecCircular, { dam: false, dcm: false, cpg: false });
+        if (dig.cuts.length === 0) return { error: `Selected enzyme(s) (${enzNames.join(', ')}) do not cut vector "${vecName}".` };
+        // Keep the largest fragment as the linearized vector backbone
+        const bb = dig.fragments.slice().sort((a, b) => b.length - a.length)[0];
+        vecCore = bb.seq;
+        vecStart1 = bb.start;
+        vecEnd1 = bb.end;
+        vecWraps = bb.wraps;
+      }
+    } else {
+      // PCR linearization of vector
+      const insPos = Math.max(1, Math.min(vLen, parseInt(v.insertPos) || 1));
+      const delEnd = parseInt(v.deleteEnd) || 0;
+      if (delEnd > 0 && delEnd !== insPos && delEnd <= vLen) {
+        // Delete insPos..delEnd; kept backbone starts at delEnd+1 and wraps to insPos-1
+        vecStart1 = delEnd === vLen ? 1 : delEnd + 1;
+        vecEnd1 = insPos === 1 ? vLen : insPos - 1;
+        if (vecStart1 <= vecEnd1) {
+          vecCore = vecTemplate.slice(vecStart1 - 1, vecEnd1);
+          vecWraps = false;
+        } else {
+          vecCore = vecTemplate.slice(vecStart1 - 1) + vecTemplate.slice(0, vecEnd1);
+          vecWraps = true;
+        }
+      } else {
+        // Insert right before insPos: backbone runs insPos -> ... -> insPos-1 (full length)
+        vecStart1 = insPos;
+        vecEnd1 = insPos === 1 ? vLen : insPos - 1;
+        vecCore = vecTemplate.slice(insPos - 1) + vecTemplate.slice(0, insPos - 1);
+        vecWraps = insPos > 1;
+      }
+      if (vecCore.length < 30) return { error: 'Linearized vector backbone is too short (<30 bp).' };
+    }
+
+    const resolved = [{
+      isVector: true,
+      name: vecName,
+      color: CLONING_COLORS[0],
+      templateSeq: vecTemplate,
+      templateCircular: vecCircular,
+      coreSeq: vecCore,
+      isDigest: vecIsDigest,
+      ggLeftOH: vecGgLeftOH,
+      ggRightOH: vecGgRightOH,
+      features: _extractSliceFeatures(vecFeatures, vLen, vecStart1, vecEnd1, vecWraps, 1),
+      savedPrimers: vecPrimers,
+      userFwd: v.userFwd || '',
+      userRev: v.userRev || ''
+    }];
+
+    // Resolve each insert
+    if (_cloningState.inserts.length === 0) return { error: 'Add at least one insert fragment.' };
+    for (let i = 0; i < _cloningState.inserts.length; i++) {
+      const ins = _cloningState.inserts[i];
+      let tpl = '', iName = `Insert ${i + 1}`, iCirc = false, iFeats = [], iPrimers = [];
+      let core = '', s1 = 1, e1 = 1, wraps = false;
+      if (ins.source === 'tab') {
+        const tab = tabs.find(t => t.idx === ins.tabIdx) || tabs[0];
+        if (!tab) return { error: `Insert ${i + 1}: no open plasmid tab with a sequence available.` };
+        tpl = tab.seq;
+        iCirc = tab.circular;
+        iPrimers = tab.primers;
+        const tLen = tpl.length;
+        if (ins.regionMode === 'feature' && tab.features[ins.featureIdx]) {
+          const f = tab.features[ins.featureIdx];
+          iName = f.name;
+          s1 = Math.max(1, Math.min(tLen, f.start));
+          e1 = Math.max(1, Math.min(tLen, f.end));
+          wraps = s1 > e1;
+          core = wraps ? tpl.slice(s1 - 1) + tpl.slice(0, e1) : tpl.slice(s1 - 1, e1);
+        } else if (ins.regionMode === 'range') {
+          iName = `${tab.name} (${ins.rangeStart}-${ins.rangeEnd})`;
+          s1 = Math.max(1, Math.min(tLen, parseInt(ins.rangeStart) || 1));
+          e1 = Math.max(1, Math.min(tLen, parseInt(ins.rangeEnd) || tLen));
+          wraps = s1 > e1 && iCirc;
+          if (s1 > e1 && !iCirc) return { error: `Insert ${i + 1}: start (${s1}) exceeds end (${e1}) on a linear source.` };
+          core = wraps ? tpl.slice(s1 - 1) + tpl.slice(0, e1) : tpl.slice(s1 - 1, e1);
+        } else {
+          iName = tab.name;
+          s1 = 1; e1 = tLen; wraps = false;
+          core = tpl;
+        }
+        iFeats = _extractSliceFeatures(tab.features, tLen, s1, e1, wraps, ins.orientation);
+      } else {
+        tpl = cleanDnaSeq(ins.pasteSeq);
+        iName = (ins.pasteName || `Insert ${i + 1}`).trim();
+        if (tpl.length < 20) return { error: `${iName}: paste a valid DNA sequence of at least 20 bp.` };
+        core = tpl;
+        iFeats = [{
+          name: iName, type: 'gene', start: 1, end: core.length,
+          direction: ins.orientation === -1 ? -1 : 1,
+          color: CLONING_COLORS[(i + 1) % CLONING_COLORS.length], ...FEATURE_DEFAULTS
+        }];
+      }
+      if (ins.orientation === -1) core = revComp(core);
+      if (core.length < 20) return { error: `${iName}: extracted insert sequence is too short (<20 bp).` };
+
+      resolved.push({
+        isVector: false,
+        insertIdx: i,
+        name: iName,
+        color: CLONING_COLORS[(i + 1) % CLONING_COLORS.length],
+        templateSeq: tpl,
+        templateCircular: iCirc,
+        coreSeq: core,
+        isDigest: false,
+        orientation: ins.orientation,
+        features: iFeats,
+        savedPrimers: iPrimers,
+        userFwd: ins.userFwd || '',
+        userRev: ins.userRev || ''
+      });
+    }
+
+    return { frags: resolved };
+  }
+
+  // --- NEB HiFi (Gibson Assembly) Engine: Design Primers ---
+  function runHiFiDesign(frags) {
+    const overlapLen = Math.max(15, Math.min(40, parseInt(_cloningState.hifiOverlap) || 20));
+    const targetTm = Math.max(48, Math.min(72, parseFloat(_cloningState.hifiTm) || 60));
+    const splitMode = _cloningState.hifiSplit || 'balanced';
+    const n = frags.length;
+
+    const pData = frags.map(f => {
+      if (f.isDigest) return { fwdAnneal: '', revAnneal: '', fwdTail: '', revTail: '' };
+      const fa = designAnnealingPrimer(f.coreSeq, targetTm, 16, 35);
+      const ra = designAnnealingPrimer(revComp(f.coreSeq), targetTm, 16, 35);
+      return { fwdAnneal: fa.seq, revAnneal: ra.seq, fwdTail: '', revTail: '' };
+    });
+
+    const junctions = [];
+    const diagnostics = [];
+
+    for (let j = 0; j < n; j++) {
+      const A = frags[j];
+      const B = frags[(j + 1) % n];
+      let leftTake = 0, rightTake = 0;
+      if (A.isDigest && B.isDigest) {
+        return { ok: false, diagnostics: [{ level: 'err', title: 'Invalid fragment setup', detail: 'Two adjacent digested fragments have no PCR overlap.' }] };
+      } else if (A.isDigest) {
+        leftTake = Math.min(overlapLen, A.coreSeq.length);
+        rightTake = 0;
+      } else if (B.isDigest) {
+        leftTake = 0;
+        rightTake = Math.min(overlapLen, B.coreSeq.length);
+      } else if (splitMode === 'insert' && A.isVector) {
+        leftTake = Math.min(overlapLen, A.coreSeq.length);
+        rightTake = 0;
+      } else if (splitMode === 'insert' && B.isVector) {
+        leftTake = 0;
+        rightTake = Math.min(overlapLen, B.coreSeq.length);
+      } else {
+        leftTake = Math.min(Math.floor(overlapLen / 2), A.coreSeq.length);
+        rightTake = Math.min(overlapLen - leftTake, B.coreSeq.length);
+      }
+
+      const leftPart = leftTake > 0 ? A.coreSeq.slice(A.coreSeq.length - leftTake) : '';
+      const rightPart = rightTake > 0 ? B.coreSeq.slice(0, rightTake) : '';
+      if (leftPart) pData[(j + 1) % n].fwdTail = leftPart;
+      if (rightPart) pData[j].revTail = revComp(rightPart);
+
+      const ovSeq = leftPart + rightPart;
+      const ovTm = calcPrimerTm(ovSeq);
+      const warnLowTm = ovTm < 48;
+      junctions.push({
+        label: `${A.name} \u2192 ${B.name}`,
+        overlapSeq: ovSeq,
+        overlapLen: ovSeq.length,
+        tm: ovTm,
+        badge: `${ovSeq.length} bp`
+      });
+      diagnostics.push({
+        level: warnLowTm ? 'warn' : 'ok',
+        title: `Junction ${j + 1}: ${A.name} \u2192 ${B.name} (${ovSeq.length} bp overlap, Tm ${ovTm.toFixed(1)}\u00b0C)`,
+        detail: `5\u2032-${ovSeq}-3\u2032${warnLowTm ? ' \u2014 low overlap Tm (<48\u00b0C); consider increasing overlap length' : ''}`
+      });
+    }
+
+    // Build primer table & assembled construct
+    const designedPrimers = [];
+    const segments = [];
+    let assembledSeq = '';
+    const remappedFeatures = [];
+    const junctionMarkers = [];
+
+    frags.forEach((f, idx) => {
+      const startPos = assembledSeq.length + 1;
+      assembledSeq += f.coreSeq;
+      const endPos = assembledSeq.length;
+      segments.push({ name: f.name, color: f.color, start: startPos, end: endPos, length: f.coreSeq.length, isVector: f.isVector });
+
+      // Shift fragment features into assembled coordinates
+      f.features.forEach(feat => {
+        const c = JSON.parse(JSON.stringify(feat));
+        c.start = startPos + feat.start - 1;
+        c.end = startPos + feat.end - 1;
+        remappedFeatures.push(c);
+      });
+
+      junctionMarkers.push({
+        name: `HiFi J${idx + 1}`,
+        position: startPos,
+        color: '#4f46e5',
+        ...MARKER_DEFAULTS,
+        outerLabel: true, outerText: `J${idx + 1} (${junctions[(idx - 1 + n) % n].overlapLen} bp)`,
+        innerLabel: true, innerText: String(startPos)
+      });
+
+      if (!f.isDigest) {
+        const pd = pData[idx];
+        const fSeq = pd.fwdTail + pd.fwdAnneal;
+        const rSeq = pd.revTail + pd.revAnneal;
+        const cleanName = f.name.replace(/\s+/g, '_').slice(0, 18);
+        designedPrimers.push({
+          fragIdx: idx, role: 'F',
+          name: `${cleanName}_F`,
+          fragName: f.name,
+          seq: fSeq,
+          parts: [
+            ...(pd.fwdTail ? [{ cls: 'cl-seq-tail', text: pd.fwdTail.toLowerCase() }] : []),
+            { cls: 'cl-seq-anneal', text: pd.fwdAnneal }
+          ],
+          annealLen: pd.fwdAnneal.length,
+          annealTm: calcPrimerTm(pd.fwdAnneal),
+          fullTm: calcPrimerTm(fSeq),
+          gc: calcGcPct(fSeq),
+          color: f.color
+        });
+        designedPrimers.push({
+          fragIdx: idx, role: 'R',
+          name: `${cleanName}_R`,
+          fragName: f.name,
+          seq: rSeq,
+          parts: [
+            ...(pd.revTail ? [{ cls: 'cl-seq-tail', text: pd.revTail.toLowerCase() }] : []),
+            { cls: 'cl-seq-anneal', text: pd.revAnneal }
+          ],
+          annealLen: pd.revAnneal.length,
+          annealTm: calcPrimerTm(pd.revAnneal),
+          fullTm: calcPrimerTm(rSeq),
+          gc: calcGcPct(rSeq),
+          color: f.color
+        });
+      }
+    });
+
+    return {
+      ok: true,
+      method: 'hifi',
+      mode: 'design',
+      assembledSeq,
+      segments,
+      junctions,
+      diagnostics,
+      primers: designedPrimers,
+      features: remappedFeatures,
+      markers: junctionMarkers
+    };
+  }
+
+  // --- NEB HiFi (Gibson Assembly) Engine: Test User Primers ---
+  function runHiFiTest(frags) {
+    const n = frags.length;
+    const diagnostics = [];
+    const amplicons = [];
+    const testedPrimers = [];
+    let allPcrOk = true;
+
+    frags.forEach((f, idx) => {
+      if (f.isDigest) {
+        amplicons.push({ seq: f.coreSeq, frag: f });
+        diagnostics.push({
+          level: 'ok',
+          title: `${f.name}: Linearized by restriction digest (${f.coreSeq.length.toLocaleString()} bp)`,
+          detail: 'Ready for homology assembly'
+        });
+        return;
+      }
+      const pcr = simulatePCR(f.templateSeq, f.userFwd, f.userRev, f.templateCircular);
+      if (!pcr.ok) {
+        allPcrOk = false;
+        diagnostics.push({ level: 'err', title: `PCR Failed \u2014 ${f.name}`, detail: pcr.error });
+        amplicons.push({ seq: '', frag: f });
+      } else {
+        amplicons.push({ seq: pcr.amplicon, frag: f, pcr });
+        diagnostics.push({
+          level: pcr.warnings.length ? 'warn' : 'ok',
+          title: `PCR OK \u2014 ${f.name} (${pcr.amplicon.length.toLocaleString()} bp amplicon)`,
+          detail: pcr.warnings.length
+            ? pcr.warnings.join(' ')
+            : `Fwd anneals ${pcr.fwdBind.start}\u2013${pcr.fwdBind.end} (${pcr.fwdBind.annealTm.toFixed(1)}\u00b0C), Rev anneals ${pcr.revBind.start}\u2013${pcr.revBind.end} (${pcr.revBind.annealTm.toFixed(1)}\u00b0C)`
+        });
+        const cleanName = f.name.replace(/\s+/g, '_').slice(0, 18);
+        testedPrimers.push({
+          fragIdx: idx, role: 'F', name: `${cleanName}_F`, fragName: f.name,
+          seq: cleanDnaSeq(f.userFwd),
+          parts: [
+            ...(pcr.fwdBind.tailSeq ? [{ cls: 'cl-seq-tail', text: pcr.fwdBind.tailSeq.toLowerCase() }] : []),
+            { cls: 'cl-seq-anneal', text: pcr.fwdBind.annealSeq }
+          ],
+          annealLen: pcr.fwdBind.annealLen, annealTm: pcr.fwdBind.annealTm,
+          fullTm: pcr.fwdBind.fullTm, gc: pcr.fwdBind.gc, color: f.color
+        });
+        testedPrimers.push({
+          fragIdx: idx, role: 'R', name: `${cleanName}_R`, fragName: f.name,
+          seq: cleanDnaSeq(f.userRev),
+          parts: [
+            ...(pcr.revBind.tailSeq ? [{ cls: 'cl-seq-tail', text: pcr.revBind.tailSeq.toLowerCase() }] : []),
+            { cls: 'cl-seq-anneal', text: pcr.revBind.annealSeq }
+          ],
+          annealLen: pcr.revBind.annealLen, annealTm: pcr.revBind.annealTm,
+          fullTm: pcr.revBind.fullTm, gc: pcr.revBind.gc, color: f.color
+        });
+      }
+    });
+
+    if (!allPcrOk) {
+      return { ok: false, method: 'hifi', mode: 'test', diagnostics, primers: testedPrimers };
+    }
+
+    // Check pairwise homology overlaps between consecutive fragments
+    const junctions = [];
+    let allJunctionsOk = true;
+    for (let j = 0; j < n; j++) {
+      const seqA = amplicons[j].seq;
+      const seqB = amplicons[(j + 1) % n].seq;
+      const maxCheck = Math.min(80, seqA.length - 1, seqB.length - 1);
+      let foundOv = '';
+      for (let len = maxCheck; len >= 12; len--) {
+        if (seqA.slice(seqA.length - len) === seqB.slice(0, len)) {
+          foundOv = seqB.slice(0, len);
+          break;
+        }
+      }
+      if (!foundOv) {
+        allJunctionsOk = false;
+        diagnostics.push({
+          level: 'err',
+          title: `Junction ${j + 1} Failed: ${frags[j].name} \u2192 ${frags[(j + 1) % n].name}`,
+          detail: `No \u226512 bp terminal homology found. 3\u2032 end: ...${seqA.slice(-18)} | 5\u2032 start: ${seqB.slice(0, 18)}...`
+        });
+      } else {
+        const tm = calcPrimerTm(foundOv);
+        const isWarn = foundOv.length < 15 || tm < 48;
+        junctions.push({
+          label: `${frags[j].name} \u2192 ${frags[(j + 1) % n].name}`,
+          overlapSeq: foundOv, overlapLen: foundOv.length, tm,
+          badge: `${foundOv.length} bp`
+        });
+        diagnostics.push({
+          level: isWarn ? 'warn' : 'ok',
+          title: `Junction ${j + 1} OK: ${frags[j].name} \u2192 ${frags[(j + 1) % n].name} (${foundOv.length} bp, Tm ${tm.toFixed(1)}\u00b0C)`,
+          detail: `5\u2032-${foundOv}-3\u2032${isWarn ? ' (recommended \u226515 bp and Tm \u226548\u00b0C for NEB HiFi)' : ''}`
+        });
+      }
+    }
+
+    if (!allJunctionsOk) {
+      return { ok: false, method: 'hifi', mode: 'test', diagnostics, primers: testedPrimers };
+    }
+
+    // Assemble circular sequence by trimming redundant overlap from the right end of each fragment
+    let assembledSeq = '';
+    const segments = [];
+    const remappedFeatures = [];
+    const junctionMarkers = [];
+    for (let j = 0; j < n; j++) {
+      const ovLen = junctions[j].overlapLen;
+      const piece = amplicons[j].seq.slice(0, amplicons[j].seq.length - ovLen);
+      const startPos = assembledSeq.length + 1;
+      assembledSeq += piece;
+      const endPos = assembledSeq.length;
+      segments.push({ name: frags[j].name, color: frags[j].color, start: startPos, end: endPos, length: piece.length, isVector: frags[j].isVector });
+      junctionMarkers.push({
+        name: `HiFi J${j + 1}`,
+        position: startPos,
+        color: '#4f46e5',
+        ...MARKER_DEFAULTS,
+        outerLabel: true, outerText: `J${j + 1} (${junctions[(j - 1 + n) % n].overlapLen} bp)`,
+        innerLabel: true, innerText: String(startPos)
+      });
+      // Remap features from PCR span if available, or digested core
+      const f = frags[j];
+      const pcr = amplicons[j].pcr;
+      if (pcr) {
+        const spanFeats = _extractSliceFeatures(
+          (f.isVector ? (_getOpenTabsWithSeq().find(t => t.idx === _cloningState.vector.tabIdx)?.features || []) : []),
+          f.templateSeq.length, pcr.spanStart, pcr.spanEnd, pcr.wraps, 1
+        );
+        spanFeats.forEach(feat => {
+          const c = JSON.parse(JSON.stringify(feat));
+          c.start = startPos + pcr.fwdTailLen + feat.start - 1;
+          c.end = Math.min(endPos, startPos + pcr.fwdTailLen + feat.end - 1);
+          if (c.start <= endPos) remappedFeatures.push(c);
+        });
+      } else {
+        f.features.forEach(feat => {
+          const c = JSON.parse(JSON.stringify(feat));
+          c.start = startPos + feat.start - 1;
+          c.end = Math.min(endPos, startPos + feat.end - 1);
+          if (c.start <= endPos) remappedFeatures.push(c);
+        });
+      }
+      if (!f.isVector && !pcr?.spanStart) {
+        f.features.forEach(feat => {
+          const c = JSON.parse(JSON.stringify(feat));
+          c.start = startPos; c.end = endPos;
+          remappedFeatures.push(c);
+        });
+      } else if (!f.isVector) {
+        remappedFeatures.push({
+          name: f.name, type: 'gene', start: startPos, end: endPos,
+          direction: f.orientation === -1 ? -1 : 1, color: f.color, ...FEATURE_DEFAULTS
+        });
+      }
+    }
+
+    return {
+      ok: true, method: 'hifi', mode: 'test',
+      assembledSeq, segments, junctions, diagnostics,
+      primers: testedPrimers, features: remappedFeatures, markers: junctionMarkers
+    };
+  }
+
+  // Pick valid, unique, non-palindromic Golden Gate overhangs for N junctions
+  function _pickGoldenGateOverhangs(frags, ohLen) {
+    const n = frags.length;
+    const pool = ohLen === 3 ? GG_OVERHANGS_3 : GG_OVERHANGS_4;
+    const used = new Set();
+    const ohs = new Array(n).fill(null);
+
+    // If vector is Type IIS digested, Junction 0 (Vector right -> Insert 1 left) and Junction N-1 (Last Insert right -> Vector left) are fixed by the vector overhangs!
+    const vec = frags[0];
+    if (vec.isDigest && vec.ggRightOH && vec.ggLeftOH) {
+      ohs[0] = vec.ggRightOH;
+      ohs[n - 1] = vec.ggLeftOH;
+      used.add(ohs[0]); used.add(revComp(ohs[0]));
+      used.add(ohs[n - 1]); used.add(revComp(ohs[n - 1]));
+    }
+
+    // Apply any user-edited overhangs for unlocked junctions
+    for (let j = 0; j < n; j++) {
+      if (ohs[j]) continue;
+      const custom = cleanDnaSeq(_cloningState.ggCustomOh[j] || '');
+      if (custom.length === ohLen) {
+        ohs[j] = custom;
+        used.add(custom); used.add(revComp(custom));
+      }
+    }
+
+    // Fill remaining junctions from Potapov high-fidelity pool
+    let pIdx = 0;
+    for (let j = 0; j < n; j++) {
+      if (ohs[j]) continue;
+      while (pIdx < pool.length && (used.has(pool[pIdx]) || used.has(revComp(pool[pIdx])))) pIdx++;
+      const pick = pool[pIdx] || (ohLen === 3 ? 'ATG' : 'GGAG');
+      ohs[j] = pick;
+      used.add(pick); used.add(revComp(pick));
+      pIdx++;
+    }
+    return ohs;
+  }
+
+  // --- Golden Gate Assembly Engine: Design Primers ---
+  function runGoldenGateDesign(frags) {
+    const enz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme) || RE_ENZYMES.find(e => e.name === 'BsaI');
+    const siteLen = enz.seq.length;
+    const cut5 = enz.cut;
+    const cut3 = enz.cut3 != null ? enz.cut3 : siteLen - cut5;
+    const ohLen = Math.abs(cut3 - cut5);
+    const gapLen = Math.max(0, cut5 - siteLen);
+    const gapStr = 'A'.repeat(gapLen);
+    const spacerLen = Math.max(3, Math.min(8, parseInt(_cloningState.ggSpacerLen) || 6));
+    const targetTm = Math.max(48, Math.min(72, parseFloat(_cloningState.ggTm) || 60));
+    const n = frags.length;
+
+    const diagnostics = [];
+
+    // 1. Scan all fragment cores for internal Type IIS recognition sites
+    frags.forEach(f => {
+      const sites = findCutSites(enz, f.coreSeq, false);
+      if (sites.length > 0) {
+        diagnostics.push({
+          level: 'warn',
+          title: `Internal ${enz.name} site${sites.length > 1 ? 's' : ''} in ${f.name}`,
+          detail: `${sites.length} internal cut site(s) at position(s) ${sites.slice(0, 6).join(', ')}${sites.length > 6 ? '\u2026' : ''} \u2014 consider domesticating (silent mutation) or choosing another Type IIS enzyme.`
+        });
+      }
+    });
+
+    // 2. Choose and validate junction overhangs
+    const ohs = _pickGoldenGateOverhangs(frags, ohLen);
+    const seenOH = new Set();
+    let ohError = false;
+    ohs.forEach((oh, j) => {
+      if (oh === revComp(oh)) {
+        ohError = true;
+        diagnostics.push({ level: 'err', title: `Junction ${j + 1} overhang "${oh}" is palindromic`, detail: 'Palindromic overhangs cause self-ligation and inverted assemblies. Choose a non-palindromic overhang.' });
+      }
+      if (seenOH.has(oh) || seenOH.has(revComp(oh))) {
+        ohError = true;
+        diagnostics.push({ level: 'err', title: `Duplicate/complementary overhang "${oh}" at Junction ${j + 1}`, detail: 'Each Golden Gate junction must have a unique, non-complementary overhang.' });
+      }
+      seenOH.add(oh);
+    });
+
+    // 3. Design primers for each PCR fragment
+    // Fragment i receives left overhang = ohs[(i - 1 + n) % n], right overhang = ohs[i]
+    const designedPrimers = [];
+    const segments = [];
+    const junctions = [];
+    let assembledSeq = '';
+    const remappedFeatures = [];
+    const junctionMarkers = [];
+
+    frags.forEach((f, idx) => {
+      const leftOH = ohs[(idx - 1 + n) % n];
+      const rightOH = ohs[idx];
+      const spacerF = GG_SPACERS[(idx * 2) % GG_SPACERS.length].slice(0, spacerLen);
+      const spacerR = GG_SPACERS[(idx * 2 + 1) % GG_SPACERS.length].slice(0, spacerLen);
+
+      const startPos = assembledSeq.length + 1;
+      // Each ligated junction contributes leftOH + coreSeq
+      assembledSeq += leftOH + f.coreSeq;
+      const endPos = assembledSeq.length;
+      segments.push({ name: f.name, color: f.color, start: startPos, end: endPos, length: leftOH.length + f.coreSeq.length, isVector: f.isVector });
+
+      junctions.push({
+        label: `${frags[(idx - 1 + n) % n].name} \u2192 ${f.name}`,
+        overhang: leftOH,
+        badge: leftOH
+      });
+      junctionMarkers.push({
+        name: `${enz.name} ${leftOH}`,
+        position: startPos,
+        color: '#d97706',
+        ...MARKER_DEFAULTS,
+        outerLabel: true, outerText: `GG:${leftOH}`,
+        innerLabel: true, innerText: String(startPos)
+      });
+
+      // Shift features by leftOH.length inside this segment
+      f.features.forEach(feat => {
+        const c = JSON.parse(JSON.stringify(feat));
+        c.start = startPos + leftOH.length + feat.start - 1;
+        c.end = startPos + leftOH.length + feat.end - 1;
+        remappedFeatures.push(c);
+      });
+
+      if (!f.isDigest) {
+        const fa = designAnnealingPrimer(f.coreSeq, targetTm, 16, 35);
+        const ra = designAnnealingPrimer(revComp(f.coreSeq), targetTm, 16, 35);
+        const rcRightOH = revComp(rightOH);
+        const fSeq = spacerF + enz.seq + gapStr + leftOH + fa.seq;
+        const rSeq = spacerR + enz.seq + gapStr + rcRightOH + ra.seq;
+        const cleanName = f.name.replace(/\s+/g, '_').slice(0, 18);
+
+        designedPrimers.push({
+          fragIdx: idx, role: 'F', name: `${cleanName}_${enz.name}_F`, fragName: f.name,
+          seq: fSeq,
+          parts: [
+            { cls: 'cl-seq-spacer', text: spacerF.toLowerCase() },
+            { cls: 'cl-seq-site', text: enz.seq },
+            ...(gapStr ? [{ cls: 'cl-seq-spacer', text: gapStr.toLowerCase() }] : []),
+            { cls: 'cl-seq-oh', text: leftOH },
+            { cls: 'cl-seq-anneal', text: fa.seq }
+          ],
+          annealLen: fa.seq.length, annealTm: fa.tm,
+          fullTm: calcPrimerTm(fSeq), gc: calcGcPct(fSeq), color: f.color
+        });
+        designedPrimers.push({
+          fragIdx: idx, role: 'R', name: `${cleanName}_${enz.name}_R`, fragName: f.name,
+          seq: rSeq,
+          parts: [
+            { cls: 'cl-seq-spacer', text: spacerR.toLowerCase() },
+            { cls: 'cl-seq-site', text: enz.seq },
+            ...(gapStr ? [{ cls: 'cl-seq-spacer', text: gapStr.toLowerCase() }] : []),
+            { cls: 'cl-seq-oh', text: rcRightOH },
+            { cls: 'cl-seq-anneal', text: ra.seq }
+          ],
+          annealLen: ra.seq.length, annealTm: ra.tm,
+          fullTm: calcPrimerTm(rSeq), gc: calcGcPct(rSeq), color: f.color
+        });
+      }
+    });
+
+    if (!ohError) {
+      ohs.forEach((oh, j) => {
+        diagnostics.push({
+          level: 'ok',
+          title: `Junction ${j + 1}: ${frags[j].name} \u2192 ${frags[(j + 1) % n].name}`,
+          detail: `${enz.name} fusion overhang: 5\u2032-${oh}-3\u2032 (non-palindromic, unique)`
+        });
+      });
+    }
+
+    return {
+      ok: !ohError,
+      method: 'goldengate',
+      mode: 'design',
+      enzyme: enz,
+      overhangs: ohs,
+      assembledSeq,
+      segments,
+      junctions,
+      diagnostics,
+      primers: designedPrimers,
+      features: remappedFeatures,
+      markers: junctionMarkers
+    };
+  }
+
+  // --- Golden Gate Assembly Engine: Test User Primers ---
+  function runGoldenGateTest(frags) {
+    const enz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme) || RE_ENZYMES.find(e => e.name === 'BsaI');
+    const n = frags.length;
+    const diagnostics = [];
+    const cleavedParts = [];
+    const testedPrimers = [];
+    let allPrepOk = true;
+
+    frags.forEach((f, idx) => {
+      if (f.isDigest) {
+        if (!f.ggLeftOH || !f.ggRightOH) {
+          allPrepOk = false;
+          diagnostics.push({ level: 'err', title: `Vector Digest Failed \u2014 ${f.name}`, detail: `No usable ${enz.name} sticky ends found on vector.` });
+          cleavedParts.push(null);
+          return;
+        }
+        cleavedParts.push({ leftOH: f.ggLeftOH, rightOH: f.ggRightOH, coreSeq: f.coreSeq, fullSeq: f.ggLeftOH + f.coreSeq, frag: f });
+        diagnostics.push({
+          level: 'ok',
+          title: `Vector ${enz.name} Digest OK \u2014 ${f.name} (${(f.ggLeftOH.length + f.coreSeq.length).toLocaleString()} bp)`,
+          detail: `5\u2032 overhangs: [${f.ggLeftOH}] ... [${f.ggRightOH}]`
+        });
+        return;
+      }
+
+      const pcr = simulatePCR(f.templateSeq, f.userFwd, f.userRev, f.templateCircular);
+      if (!pcr.ok) {
+        allPrepOk = false;
+        diagnostics.push({ level: 'err', title: `PCR Failed \u2014 ${f.name}`, detail: pcr.error });
+        cleavedParts.push(null);
+        return;
+      }
+
+      const cleanName = f.name.replace(/\s+/g, '_').slice(0, 18);
+      testedPrimers.push({
+        fragIdx: idx, role: 'F', name: `${cleanName}_F`, fragName: f.name,
+        seq: cleanDnaSeq(f.userFwd),
+        parts: [
+          ...(pcr.fwdBind.tailSeq ? [{ cls: 'cl-seq-tail', text: pcr.fwdBind.tailSeq.toLowerCase() }] : []),
+          { cls: 'cl-seq-anneal', text: pcr.fwdBind.annealSeq }
+        ],
+        annealLen: pcr.fwdBind.annealLen, annealTm: pcr.fwdBind.annealTm,
+        fullTm: pcr.fwdBind.fullTm, gc: pcr.fwdBind.gc, color: f.color
+      });
+      testedPrimers.push({
+        fragIdx: idx, role: 'R', name: `${cleanName}_R`, fragName: f.name,
+        seq: cleanDnaSeq(f.userRev),
+        parts: [
+          ...(pcr.revBind.tailSeq ? [{ cls: 'cl-seq-tail', text: pcr.revBind.tailSeq.toLowerCase() }] : []),
+          { cls: 'cl-seq-anneal', text: pcr.revBind.annealSeq }
+        ],
+        annealLen: pcr.revBind.annealLen, annealTm: pcr.revBind.annealTm,
+        fullTm: pcr.revBind.fullTm, gc: pcr.revBind.gc, color: f.color
+      });
+
+      const ggFrags = digestWithTypeIIS(pcr.amplicon, enz, false);
+      if (ggFrags.length === 0) {
+        allPrepOk = false;
+        diagnostics.push({
+          level: 'err',
+          title: `${enz.name} Cleavage Failed \u2014 ${f.name}`,
+          detail: `PCR amplicon (${pcr.amplicon.length} bp) does not contain opposing ${enz.name} (${enz.seq}) sites at both ends.`
+        });
+        cleavedParts.push(null);
+        return;
+      }
+      if (ggFrags.length > 1) {
+        diagnostics.push({
+          level: 'warn',
+          title: `Multiple ${enz.name} fragments in ${f.name}`,
+          detail: `Amplicon cut into ${ggFrags.length} internal pieces (internal ${enz.name} site present); testing largest cleaved fragment.`
+        });
+      }
+      const chosen = ggFrags.slice().sort((a, b) => b.length - a.length)[0];
+      cleavedParts.push({ ...chosen, frag: f, pcr });
+      diagnostics.push({
+        level: 'ok',
+        title: `PCR + ${enz.name} Digest OK \u2014 ${f.name} (${chosen.fullSeq.length.toLocaleString()} bp)`,
+        detail: `Cleaved overhangs: [${chosen.leftOH}] ... [${chosen.rightOH}]`
+      });
+    });
+
+    if (!allPrepOk) {
+      return { ok: false, method: 'goldengate', mode: 'test', enzyme: enz, diagnostics, primers: testedPrimers };
+    }
+
+    // Verify sticky-end compatibility at every junction
+    const junctions = [];
+    const seenOH = new Set();
+    let allMatch = true;
+    for (let j = 0; j < n; j++) {
+      const partA = cleavedParts[j];
+      const partB = cleavedParts[(j + 1) % n];
+      if (partA.rightOH !== partB.leftOH) {
+        allMatch = false;
+        diagnostics.push({
+          level: 'err',
+          title: `Junction ${j + 1} Mismatch: ${frags[j].name} \u2192 ${frags[(j + 1) % n].name}`,
+          detail: `Incompatible overhangs: ${frags[j].name} ends in [${partA.rightOH}] but ${frags[(j + 1) % n].name} starts with [${partB.leftOH}]`
+        });
+      } else {
+        const oh = partA.rightOH;
+        const isPal = oh === revComp(oh);
+        const isDup = seenOH.has(oh) || seenOH.has(revComp(oh));
+        seenOH.add(oh);
+        junctions.push({ label: `${frags[j].name} \u2192 ${frags[(j + 1) % n].name}`, overhang: oh, badge: oh });
+        diagnostics.push({
+          level: (isPal || isDup) ? 'warn' : 'ok',
+          title: `Junction ${j + 1} Match: ${frags[j].name} \u2192 ${frags[(j + 1) % n].name} ([${oh}])`,
+          detail: isPal ? 'Warning: palindromic overhang (risk of self-ligation)' : isDup ? 'Warning: duplicate/complementary overhang across junctions' : `Compatible ${enz.name} sticky ends`
+        });
+      }
+    }
+
+    if (!allMatch) {
+      return { ok: false, method: 'goldengate', mode: 'test', enzyme: enz, diagnostics, primers: testedPrimers };
+    }
+
+    // Ligate cleaved fragments into circular construct
+    let assembledSeq = '';
+    const segments = [];
+    const remappedFeatures = [];
+    const junctionMarkers = [];
+    cleavedParts.forEach((cp, idx) => {
+      const startPos = assembledSeq.length + 1;
+      assembledSeq += cp.fullSeq; // leftOH + coreSeq
+      const endPos = assembledSeq.length;
+      segments.push({ name: cp.frag.name, color: cp.frag.color, start: startPos, end: endPos, length: cp.fullSeq.length, isVector: cp.frag.isVector });
+      junctionMarkers.push({
+        name: `${enz.name} ${cp.leftOH}`,
+        position: startPos,
+        color: '#d97706',
+        ...MARKER_DEFAULTS,
+        outerLabel: true, outerText: `GG:${cp.leftOH}`,
+        innerLabel: true, innerText: String(startPos)
+      });
+      if (cp.frag.isVector) {
+        cp.frag.features.forEach(feat => {
+          const c = JSON.parse(JSON.stringify(feat));
+          c.start = startPos + cp.leftOH.length + feat.start - 1;
+          c.end = Math.min(endPos, startPos + cp.leftOH.length + feat.end - 1);
+          if (c.start <= endPos) remappedFeatures.push(c);
+        });
+      } else {
+        remappedFeatures.push({
+          name: cp.frag.name, type: 'gene', start: startPos, end: endPos,
+          direction: cp.frag.orientation === -1 ? -1 : 1, color: cp.frag.color, ...FEATURE_DEFAULTS
+        });
+      }
+    });
+
+    return {
+      ok: true, method: 'goldengate', mode: 'test', enzyme: enz,
+      assembledSeq, segments, junctions, diagnostics,
+      primers: testedPrimers, features: remappedFeatures, markers: junctionMarkers
+    };
+  }
+
+  // Render Assembled Construct Circular Preview SVG
+  function _renderCloningAssemblySvg(result) {
+    const W = 420, H = 420, mcx = 210, mcy = 210;
+    clAssemblySvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    if (!result || !result.ok || !result.assembledSeq) {
+      clAssemblySvg.innerHTML = `<circle cx="${mcx}" cy="${mcy}" r="115" fill="none" stroke="var(--border, #e2e8f0)" stroke-width="14" stroke-dasharray="6,6" opacity="0.6"/>
+        <text x="${mcx}" y="${mcy}" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--text-muted, #94a3b8)" font-family="Inter, sans-serif">${result ? 'Assembly failed \u2014 see diagnostics' : 'Run assembly to preview'}</text>`;
+      return;
+    }
+
+    const total = result.assembledSeq.length;
+    const rMid = 122, w = 18;
+    const rIn = rMid - w / 2, rOut = rMid + w / 2;
+    let svg = `<circle cx="${mcx}" cy="${mcy}" r="${rMid}" fill="none" stroke="var(--border, #e2e8f0)" stroke-width="${w}" opacity="0.35"/>`;
+
+    // Fragment arcs
+    result.segments.forEach(seg => {
+      const a1 = ((seg.start - 1) / total) * 360;
+      const sweep = (seg.length / total) * 360;
+      const gap = Math.min(1.8, sweep * 0.2);
+      const path = _dAnnularPath(mcx, mcy, rIn, rOut, a1 + gap / 2, a1 + Math.max(0.8, sweep - gap));
+      svg += `<path d="${path}" fill="${seg.color}" opacity="${seg.isVector ? 0.72 : 0.92}"><title>${escHtml(seg.name)} (${seg.length.toLocaleString()} bp)</title></path>`;
+      if (sweep >= 14) {
+        const midAng = (a1 + sweep / 2) % 360;
+        const pt = _dPolar(mcx, mcy, midAng, rIn - 16);
+        const shortName = seg.name.length > 14 ? seg.name.slice(0, 13) + '\u2026' : seg.name;
+        svg += `<text x="${pt.x.toFixed(1)}" y="${pt.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-weight="600" fill="${seg.color}" font-family="Inter, sans-serif">${escHtml(shortName)}</text>`;
+      }
+    });
+
+    // Junction ticks & labels
+    const leftLbls = [], rightLbls = [];
+    result.segments.forEach((seg, idx) => {
+      const ang = ((seg.start - 1) / total) * 360;
+      const jInfo = result.junctions[(idx - 1 + result.segments.length) % result.segments.length] || result.junctions[idx];
+      const p1 = _dPolar(mcx, mcy, ang, rIn - 3);
+      const p2 = _dPolar(mcx, mcy, ang, rOut + 8);
+      const col = result.method === 'goldengate' ? '#d97706' : '#4f46e5';
+      svg += `<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="${col}" stroke-width="2" stroke-linecap="round"/>`;
+      const pId = _dPolar(mcx, mcy, ang, rOut + 26);
+      const txt = `J${idx + 1}: ${jInfo ? jInfo.badge : ''}`;
+      const item = { xA: p2.x, yA: p2.y, xM: pId.x, y: pId.y, txt, col };
+      if (ang < 180) rightLbls.push(item); else leftLbls.push(item);
+    });
+    _relaxLabelY(rightLbls, 15, 22, H - 22);
+    _relaxLabelY(leftLbls, 15, 22, H - 22);
+    const drawJLbl = (it, isR) => {
+      const xEnd = isR ? mcx + rOut + 32 : mcx - rOut - 32;
+      svg += `<polyline points="${it.xA.toFixed(1)},${it.yA.toFixed(1)} ${xEnd.toFixed(1)},${it.y.toFixed(1)}" fill="none" stroke="${it.col}" stroke-width="1" opacity="0.65"/>`;
+      svg += `<text x="${(isR ? xEnd + 3 : xEnd - 3).toFixed(1)}" y="${it.y.toFixed(1)}" text-anchor="${isR ? 'start' : 'end'}" dominant-baseline="central" font-size="9.5" font-weight="700" fill="${it.col}" font-family="SF Mono, Consolas, monospace">${escHtml(it.txt)}</text>`;
+    };
+    rightLbls.forEach(it => drawJLbl(it, true));
+    leftLbls.forEach(it => drawJLbl(it, false));
+
+    const prodName = (clProductName.value || 'Assembled Plasmid').trim();
+    const methodLbl = result.method === 'goldengate' ? `Golden Gate (${result.enzyme.name})` : 'NEB HiFi / Gibson';
+    svg += `<text x="${mcx}" y="${mcy - 14}" text-anchor="middle" dominant-baseline="central" font-size="13.5" font-weight="700" fill="var(--text-primary, #1e293b)" font-family="Inter, sans-serif">${escHtml(prodName.length > 20 ? prodName.slice(0, 19) + '\u2026' : prodName)}</text>`;
+    svg += `<text x="${mcx}" y="${mcy + 5}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="var(--text-secondary, #64748b)" font-family="Inter, sans-serif">${total.toLocaleString()} bp</text>`;
+    svg += `<text x="${mcx}" y="${mcy + 22}" text-anchor="middle" dominant-baseline="central" font-size="10" fill="var(--text-muted, #6b7584)" font-family="Inter, sans-serif">${escHtml(methodLbl)}</text>`;
+    clAssemblySvg.innerHTML = svg;
+  }
+
+  // Render Diagnostics & Primer Table
+  function _renderCloningResults(result) {
+    _renderCloningAssemblySvg(result);
+    if (!result) {
+      clResultBadge.textContent = 'Configure fragments & run';
+      clResultBadge.className = 'cloning-result-badge';
+      clDiagBody.innerHTML = '<div class="cl-diag-empty">Configure your vector and insert(s) on the left and click <strong>Run Assembly</strong> to design or test primers and preview the assembled plasmid.</div>';
+      clPrimersTbody.innerHTML = '';
+      clOpenProductBtn.disabled = true;
+      clCopyPrimersBtn.disabled = true;
+      return;
+    }
+
+    if (result.ok) {
+      clResultBadge.textContent = `Valid \u00b7 ${result.assembledSeq.length.toLocaleString()} bp`;
+      clResultBadge.className = 'cloning-result-badge ok';
+      clOpenProductBtn.disabled = false;
+    } else {
+      clResultBadge.textContent = 'Assembly Failed';
+      clResultBadge.className = 'cloning-result-badge err';
+      clOpenProductBtn.disabled = true;
+    }
+
+    clDiagBody.innerHTML = (result.diagnostics || []).map(d => `
+      <div class="cl-diag-item ${d.level}">
+        <div class="cl-diag-title"><span>${d.level === 'ok' ? '\u2713 ' : d.level === 'warn' ? '\u26a0 ' : '\u2715 '}${escHtml(d.title)}</span></div>
+        <div class="cl-diag-sub">${escHtml(d.detail)}</div>
+      </div>
+    `).join('');
+
+    const plist = result.primers || [];
+    clPrimersTitle.textContent = `${result.mode === 'test' ? 'Tested' : 'Designed'} Primers (${plist.length})`;
+    clCopyPrimersBtn.disabled = plist.length === 0;
+    if (plist.length === 0) {
+      clPrimersTbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:14px">No PCR primers required for this configuration.</td></tr>';
+      return;
+    }
+    clPrimersTbody.innerHTML = plist.map((p, idx) => {
+      const seqHtml = (p.parts || [{ cls: 'cl-seq-anneal', text: p.seq }]).map(pt => `<span class="${pt.cls}">${escHtml(pt.text)}</span>`).join('');
+      return `<tr>
+        <td><span class="digest-frag-num"><span class="digest-frag-swatch" style="background:${p.color}"></span>${escHtml(p.name)}</span></td>
+        <td style="white-space:nowrap;color:var(--text-secondary)">${escHtml(p.fragName)}</td>
+        <td class="cl-seq-cell">${seqHtml}</td>
+        <td class="digest-frag-len">${p.seq.length} nt</td>
+        <td style="white-space:nowrap">${p.annealLen} nt</td>
+        <td style="white-space:nowrap"><strong>${p.annealTm.toFixed(1)}&deg;C</strong> <span style="color:var(--text-muted)">/ ${p.fullTm.toFixed(1)}&deg;C</span></td>
+        <td style="white-space:nowrap">${p.gc.toFixed(1)}%</td>
+        <td><button class="digest-copy-seq cl-copy-one-primer" data-pidx="${idx}">Copy</button></td>
+      </tr>`;
+    }).join('');
+  }
+
+  // Render Fragment Builder UI (Vector + Inserts)
+  function _renderCloningBuilder() {
+    const tabs = _getOpenTabsWithSeq();
+    const isTest = _cloningState.mode === 'test';
+    const isGG = _cloningState.method === 'goldengate';
+    const v = _cloningState.vector;
+
+    // Ensure tabIdx points to a valid tab if source === 'tab'
+    if (v.source === 'tab' && tabs.length > 0 && !tabs.some(t => t.idx === v.tabIdx)) {
+      v.tabIdx = tabs[0].idx;
+    }
+    const vTab = tabs.find(t => t.idx === v.tabIdx) || null;
+    const vSeq = v.source === 'tab' ? (vTab ? vTab.seq : '') : cleanDnaSeq(v.pasteSeq);
+
+    // Build enzyme options for vector restriction digest linearization
+    let vEnzOpts = '<option value="">None</option>';
+    let firstSingleCutter = '';
+    if (vSeq.length > 0) {
+      RE_ENZYMES.forEach(e => {
+        const sites = findCutSites(e, vSeq, true);
+        if (sites.length > 0 && sites.length <= 4) {
+          if (sites.length === 1 && !firstSingleCutter) firstSingleCutter = e.name;
+          vEnzOpts += `<option value="${escHtml(e.name)}">${escHtml(e.name)} (${sites.length} cut${sites.length > 1 ? 's' : ''})</option>`;
+        }
+      });
+    }
+    if (v.linMethod === 'digest' && !isGG && !v.enz1 && firstSingleCutter) {
+      v.enz1 = firstSingleCutter;
+    }
+
+    const savedPrimerOpts = (list) => {
+      if (!list || list.length === 0) return '<option value="">Saved primers\u2026</option>';
+      return '<option value="">Pick saved\u2026</option>' + list.map((p, i) => `<option value="${i}">${escHtml(p.name)} (${cleanDnaSeq(p.seq).length} nt)</option>`).join('');
+    };
+
+    let html = `<div class="cl-frag-card is-vector" data-card="vector">
+      <div class="cl-frag-head">
+        <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:${CLONING_COLORS[0]}"></span>Vector Backbone</span>
+        <span class="cl-frag-hint">${vSeq.length ? vSeq.length.toLocaleString() + ' bp' : 'No sequence'}</span>
+      </div>
+      <div class="cl-frag-row">
+        <div>
+          <label>Source</label>
+          <select id="cl-v-source">
+            <option value="tab" ${v.source === 'tab' ? 'selected' : ''} ${tabs.length === 0 ? 'disabled' : ''}>Open plasmid tab</option>
+            <option value="paste" ${v.source === 'paste' ? 'selected' : ''}>Paste DNA sequence</option>
+          </select>
+        </div>
+        ${v.source === 'tab' ? `<div>
+          <label>Plasmid</label>
+          <select id="cl-v-tab">${tabs.map(t => `<option value="${t.idx}" ${t.idx === v.tabIdx ? 'selected' : ''}>${escHtml(t.name)} (${t.seq.length.toLocaleString()} bp)</option>`).join('')}</select>
+        </div>` : `<div>
+          <label>Name</label>
+          <input type="text" id="cl-v-pname" value="${escHtml(v.pasteName)}" maxlength="40">
+        </div>`}
+      </div>
+      ${v.source === 'paste' ? `<div><label>Vector Sequence (5&prime;&rarr;3&prime;)</label><textarea id="cl-v-pseq" rows="2" placeholder="Paste circular vector sequence...">${escHtml(v.pasteSeq)}</textarea></div>` : ''}
+      <div class="cl-frag-row">
+        <div>
+          <label>Linearization</label>
+          <select id="cl-v-lin">
+            <option value="pcr" ${v.linMethod === 'pcr' ? 'selected' : ''}>PCR Amplification</option>
+            <option value="digest" ${v.linMethod === 'digest' ? 'selected' : ''}>${isGG ? `Type IIS Digest (${_cloningState.ggEnzyme})` : 'Restriction Digest'}</option>
+          </select>
+        </div>
+        ${v.linMethod === 'pcr' && !isTest ? `
+          <div><label>Insert at pos (bp)</label><input type="number" id="cl-v-pos" min="1" max="${Math.max(1, vSeq.length)}" value="${v.insertPos}"></div>
+          <div><label>Delete end <span style="font-weight:400">(0=none)</span></label><input type="number" id="cl-v-del" min="0" max="${Math.max(1, vSeq.length)}" value="${v.deleteEnd}"></div>
+        ` : v.linMethod === 'digest' && !isGG ? `
+          <div><label>Enzyme 1</label><select id="cl-v-enz1">${vEnzOpts}</select></div>
+          <div><label>Enzyme 2 (opt.)</label><select id="cl-v-enz2">${vEnzOpts}</select></div>
+        ` : v.linMethod === 'digest' && isGG ? `<div class="cl-frag-hint" style="padding-top:12px">Digests vector with <strong>${escHtml(_cloningState.ggEnzyme)}</strong> &amp; keeps largest site-free backbone</div>` : ''}
+      </div>
+      ${isTest && v.linMethod === 'pcr' ? `<div class="cl-user-primers-box">
+        <label>Vector Forward Primer (5&prime;&rarr;3&prime;)</label>
+        <div class="cl-primer-input-row">
+          <input type="text" id="cl-v-ufwd" placeholder="5' -> 3' vector forward primer" value="${escHtml(v.userFwd)}">
+          ${vTab && vTab.primers.length ? `<select class="cl-pick-saved" data-target="v-fwd">${savedPrimerOpts(vTab.primers)}</select>` : ''}
+        </div>
+        <label>Vector Reverse Primer (5&prime;&rarr;3&prime;)</label>
+        <div class="cl-primer-input-row">
+          <input type="text" id="cl-v-urev" placeholder="5' -> 3' vector reverse primer" value="${escHtml(v.userRev)}">
+          ${vTab && vTab.primers.length ? `<select class="cl-pick-saved" data-target="v-rev">${savedPrimerOpts(vTab.primers)}</select>` : ''}
+        </div>
+      </div>` : ''}
+    </div>`;
+
+    // Render Insert Cards (1..6)
+    _cloningState.inserts.forEach((ins, idx) => {
+      if (ins.source === 'tab' && tabs.length > 0 && !tabs.some(t => t.idx === ins.tabIdx)) {
+        ins.tabIdx = tabs[0].idx;
+      }
+      const iTab = tabs.find(t => t.idx === ins.tabIdx) || null;
+      const col = CLONING_COLORS[(idx + 1) % CLONING_COLORS.length];
+      html += `<div class="cl-frag-card" data-ins-idx="${idx}">
+        <div class="cl-frag-head">
+          <span class="cl-frag-badge"><span class="cl-frag-dot" style="background:${col}"></span>Insert ${idx + 1}</span>
+          <div class="cl-frag-btns">
+            ${idx > 0 ? `<button type="button" class="cl-frag-icon-btn cl-ins-up" data-i="${idx}" title="Move up">&uarr;</button>` : ''}
+            ${idx < _cloningState.inserts.length - 1 ? `<button type="button" class="cl-frag-icon-btn cl-ins-dn" data-i="${idx}" title="Move down">&darr;</button>` : ''}
+            ${_cloningState.inserts.length > 1 ? `<button type="button" class="cl-frag-icon-btn danger cl-ins-rm" data-i="${idx}" title="Remove insert">&times;</button>` : ''}
+          </div>
+        </div>
+        <div class="cl-frag-row">
+          <div>
+            <label>Source</label>
+            <select class="cl-i-source" data-i="${idx}">
+              <option value="paste" ${ins.source === 'paste' ? 'selected' : ''}>Paste DNA sequence</option>
+              <option value="tab" ${ins.source === 'tab' ? 'selected' : ''} ${tabs.length === 0 ? 'disabled' : ''}>Open plasmid tab</option>
+            </select>
+          </div>
+          <div>
+            <label>Orientation</label>
+            <select class="cl-i-orient" data-i="${idx}">
+              <option value="1" ${ins.orientation === 1 ? 'selected' : ''}>Forward (5&prime;&rarr;3&prime;)</option>
+              <option value="-1" ${ins.orientation === -1 ? 'selected' : ''}>RevComp (3&prime;&rarr;5&prime;)</option>
+            </select>
+          </div>
+        </div>
+        ${ins.source === 'paste' ? `
+          <div class="cl-frag-row">
+            <div><label>Insert Name</label><input type="text" class="cl-i-pname" data-i="${idx}" value="${escHtml(ins.pasteName)}" maxlength="40"></div>
+          </div>
+          <div><label>Insert Sequence (5&prime;&rarr;3&prime;)</label><textarea class="cl-i-pseq" data-i="${idx}" rows="2" placeholder="Paste insert DNA sequence (ATCG)...">${escHtml(ins.pasteSeq)}</textarea></div>
+        ` : `
+          <div class="cl-frag-row">
+            <div>
+              <label>Source Plasmid</label>
+              <select class="cl-i-tab" data-i="${idx}">${tabs.map(t => `<option value="${t.idx}" ${t.idx === ins.tabIdx ? 'selected' : ''}>${escHtml(t.name)} (${t.seq.length.toLocaleString()} bp)</option>`).join('')}</select>
+            </div>
+            <div>
+              <label>Region</label>
+              <select class="cl-i-reg" data-i="${idx}">
+                <option value="full" ${ins.regionMode === 'full' ? 'selected' : ''}>Full sequence</option>
+                ${iTab && iTab.features.length ? `<option value="feature" ${ins.regionMode === 'feature' ? 'selected' : ''}>By Feature</option>` : ''}
+                <option value="range" ${ins.regionMode === 'range' ? 'selected' : ''}>Custom range</option>
+              </select>
+            </div>
+          </div>
+          ${ins.regionMode === 'feature' && iTab && iTab.features.length ? `
+            <div><label>Feature</label><select class="cl-i-feat" data-i="${idx}">${iTab.features.map((f, fi) => `<option value="${fi}" ${fi === ins.featureIdx ? 'selected' : ''}>${escHtml(f.name)} (${f.start}..${f.end})</option>`).join('')}</select></div>
+          ` : ins.regionMode === 'range' ? `
+            <div class="cl-frag-row">
+              <div><label>Start (bp)</label><input type="number" class="cl-i-rs" data-i="${idx}" min="1" value="${ins.rangeStart}"></div>
+              <div><label>End (bp)</label><input type="number" class="cl-i-re" data-i="${idx}" min="1" value="${ins.rangeEnd}"></div>
+            </div>
+          ` : ''}
+        `}
+        ${isTest ? `<div class="cl-user-primers-box">
+          <label>Insert ${idx + 1} Forward Primer (5&prime;&rarr;3&prime;)</label>
+          <div class="cl-primer-input-row">
+            <input type="text" class="cl-i-ufwd" data-i="${idx}" placeholder="5' -> 3' insert forward primer" value="${escHtml(ins.userFwd)}">
+            ${iTab && iTab.primers.length ? `<select class="cl-pick-saved" data-target="i-fwd" data-i="${idx}">${savedPrimerOpts(iTab.primers)}</select>` : ''}
+          </div>
+          <label>Insert ${idx + 1} Reverse Primer (5&prime;&rarr;3&prime;)</label>
+          <div class="cl-primer-input-row">
+            <input type="text" class="cl-i-urev" data-i="${idx}" placeholder="5' -> 3' insert reverse primer" value="${escHtml(ins.userRev)}">
+            ${iTab && iTab.primers.length ? `<select class="cl-pick-saved" data-target="i-rev" data-i="${idx}">${savedPrimerOpts(iTab.primers)}</select>` : ''}
+          </div>
+        </div>` : ''}
+      </div>`;
+    });
+
+    clFragmentsList.innerHTML = html;
+
+    // Restore selected digest enzymes on vector
+    if (v.linMethod === 'digest' && !isGG) {
+      const e1 = $('cl-v-enz1'), e2 = $('cl-v-enz2');
+      if (e1) e1.value = v.enz1 || '';
+      if (e2) e2.value = v.enz2 || '';
+    }
+
+    $('cl-add-insert-btn').disabled = _cloningState.inserts.length >= 6;
+    clCopyDesignedBtn.style.display = isTest && _cloningState.lastDesignedPrimers ? '' : 'none';
+    _renderGgOverhangInputs();
+  }
+
+  function _renderGgOverhangInputs() {
+    const show = _cloningState.method === 'goldengate' && _cloningState.mode === 'design';
+    clGgOverhangsWrap.style.display = show ? '' : 'none';
+    if (!show) return;
+    const enz = RE_ENZYMES.find(e => e.name === _cloningState.ggEnzyme) || RE_ENZYMES.find(e => e.name === 'BsaI');
+    const ohLen = Math.abs((enz.cut3 != null ? enz.cut3 : enz.seq.length - enz.cut) - enz.cut);
+    const res = _resolveCloningFragments();
+    const n = 1 + _cloningState.inserts.length;
+    const ohs = res.frags ? _pickGoldenGateOverhangs(res.frags, ohLen) : (ohLen === 3 ? GG_OVERHANGS_3 : GG_OVERHANGS_4).slice(0, n);
+    const vecLocked = res.frags && res.frags[0].isDigest && res.frags[0].ggLeftOH && res.frags[0].ggRightOH;
+
+    clGgOhGrid.innerHTML = ohs.map((oh, j) => {
+      const locked = vecLocked && (j === 0 || j === n - 1);
+      return `<label class="cl-gg-oh-item" title="${locked ? 'Fixed by digested vector backbone overhang' : `Junction ${j + 1} top-strand 5'->3' overhang`}">
+        <span>J${j + 1}</span>
+        <input type="text" class="cl-gg-oh-in" data-j="${j}" value="${escHtml(oh)}" maxlength="${ohLen}" ${locked ? 'disabled' : ''}>
+      </label>`;
+    }).join('');
+  }
+
+  function runCloningAssembly() {
+    const res = _resolveCloningFragments();
+    if (res.error) {
+      _cloningState.lastResult = { ok: false, diagnostics: [{ level: 'err', title: 'Configuration Error', detail: res.error }], primers: [] };
+      _renderCloningResults(_cloningState.lastResult);
+      return;
+    }
+
+    let result;
+    if (_cloningState.method === 'hifi') {
+      result = _cloningState.mode === 'design' ? runHiFiDesign(res.frags) : runHiFiTest(res.frags);
+    } else {
+      result = _cloningState.mode === 'design' ? runGoldenGateDesign(res.frags) : runGoldenGateTest(res.frags);
+    }
+    _cloningState.lastResult = result;
+    if (_cloningState.mode === 'design' && result.ok && result.primers) {
+      _cloningState.lastDesignedPrimers = result.primers;
+    }
+    _renderCloningResults(result);
+    _renderGgOverhangInputs();
+    clCopyDesignedBtn.style.display = _cloningState.mode === 'test' && _cloningState.lastDesignedPrimers ? '' : 'none';
+  }
+
+  function openAssembledPlasmidInNewTab() {
+    const res = _cloningState.lastResult;
+    if (!res || !res.ok || !res.assembledSeq) return;
+    if (projects.length >= MAX_TABS) {
+      showConfirm(`Maximum of ${MAX_TABS} plasmids can be open at once. Close a tab first.`, null);
+      return;
+    }
+    const prodName = (clProductName.value || `${res.segments[0]?.name || 'Plasmid'}_assembled`).trim().slice(0, 80);
+    const stateObj = getBlankState(prodName, String(res.assembledSeq.length));
+    stateObj.inputMode = 'sequence';
+    stateObj.seqInput = res.assembledSeq;
+    stateObj.seqLength = String(res.assembledSeq.length);
+    stateObj.viewMode = 'circular';
+    stateObj.features = res.features || [];
+    stateObj.markers = res.markers || [];
+    stateObj.primers = (res.primers || []).map(p => ({
+      name: p.name, seq: p.seq, color: p.color || '#7c3aed', visible: true
+    }));
+
+    const proj = addProject(JSON.stringify(stateObj), true);
+    if (proj) {
+      closeCloningModal();
+      showToast(`Opened assembled plasmid "${prodName}" (${res.assembledSeq.length.toLocaleString()} bp) in new tab`, 'success');
+    }
+  }
+
+  function openCloningModal() {
+    closeAllPopovers();
+    const tabs = _getOpenTabsWithSeq();
+    if (tabs.length > 0) {
+      const activeTab = tabs.find(t => t.idx === activeProjectIdx) || tabs[0];
+      _cloningState.vector.source = 'tab';
+      _cloningState.vector.tabIdx = activeTab.idx;
+      _cloningState.vector.insertPos = Math.min(397, activeTab.seq.length);
+      if (!clProductName.value.trim()) {
+        clProductName.value = `${activeTab.name}_cloned`.slice(0, 60);
+      }
+    } else {
+      _cloningState.vector.source = 'paste';
+    }
+    _renderCloningBuilder();
+    _renderCloningResults(_cloningState.lastResult);
+    cloningModal.classList.add('open');
+  }
+
+  function closeCloningModal() {
+    closeModal(cloningModal);
+  }
+
+  // --- Wire Cloning Studio Events ---
+  $('toolbar-cloning')?.addEventListener('click', openCloningModal);
+  $('open-cloning-from-primers')?.addEventListener('click', openCloningModal);
+  $('cloning-close')?.addEventListener('click', closeCloningModal);
+  cloningModal?.addEventListener('click', e => { if (e.target === cloningModal) closeCloningModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && cloningModal?.classList.contains('open')) {
+      e.preventDefault(); closeCloningModal();
+    }
+  });
+
+  // Method & Mode toggles
+  $('cloning-method-toggle')?.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _cloningState.method = btn.dataset.method;
+      $('cloning-method-toggle').querySelectorAll('button').forEach(b => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-selected', String(b === btn));
+      });
+      $('cloning-hifi-params').style.display = _cloningState.method === 'hifi' ? '' : 'none';
+      $('cloning-gg-params').style.display = _cloningState.method === 'goldengate' ? '' : 'none';
+      _cloningState.lastResult = null;
+      _cloningState.lastDesignedPrimers = null;
+      _renderCloningBuilder();
+      _renderCloningResults(null);
+    });
+  });
+
+  $('cloning-mode-toggle')?.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _cloningState.mode = btn.dataset.mode;
+      $('cloning-mode-toggle').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      _renderCloningBuilder();
+    });
+  });
+
+  // Parameter inputs
+  $('cl-hifi-overlap')?.addEventListener('change', e => { _cloningState.hifiOverlap = parseInt(e.target.value) || 20; });
+  $('cl-hifi-tm')?.addEventListener('change', e => { _cloningState.hifiTm = parseFloat(e.target.value) || 60; });
+  $('cl-hifi-split')?.addEventListener('change', e => { _cloningState.hifiSplit = e.target.value; });
+  $('cl-gg-enzyme')?.addEventListener('change', e => {
+    _cloningState.ggEnzyme = e.target.value;
+    _cloningState.ggCustomOh = [];
+    _renderCloningBuilder();
+  });
+  $('cl-gg-tm')?.addEventListener('change', e => { _cloningState.ggTm = parseFloat(e.target.value) || 60; });
+  $('cl-gg-spacer')?.addEventListener('change', e => { _cloningState.ggSpacerLen = parseInt(e.target.value) || 6; });
+
+  // Add Insert button
+  $('cl-add-insert-btn')?.addEventListener('click', () => {
+    if (_cloningState.inserts.length >= 6) return;
+    const id = _cloningState.nextInsertId++;
+    _cloningState.inserts.push({
+      id, source: 'paste', tabIdx: 0, regionMode: 'full', featureIdx: 0,
+      rangeStart: 1, rangeEnd: 500, orientation: 1,
+      pasteName: `Insert ${_cloningState.inserts.length + 1}`, pasteSeq: '', userFwd: '', userRev: ''
+    });
+    _cloningState.ggCustomOh = [];
+    _renderCloningBuilder();
+  });
+
+  // Delegated changes inside Fragment Builder
+  clFragmentsList?.addEventListener('change', e => {
+    const t = e.target;
+    const v = _cloningState.vector;
+    if (t.id === 'cl-v-source') { v.source = t.value; _renderCloningBuilder(); return; }
+    if (t.id === 'cl-v-tab') { v.tabIdx = parseInt(t.value); _renderCloningBuilder(); return; }
+    if (t.id === 'cl-v-lin') { v.linMethod = t.value; _renderCloningBuilder(); return; }
+    if (t.id === 'cl-v-pos') { v.insertPos = parseInt(t.value) || 1; return; }
+    if (t.id === 'cl-v-del') { v.deleteEnd = parseInt(t.value) || 0; return; }
+    if (t.id === 'cl-v-enz1') { v.enz1 = t.value; return; }
+    if (t.id === 'cl-v-enz2') { v.enz2 = t.value; return; }
+    if (t.classList.contains('cl-pick-saved')) {
+      const pIdx = parseInt(t.value);
+      if (isNaN(pIdx)) return;
+      const tabs = _getOpenTabsWithSeq();
+      if (t.dataset.target === 'v-fwd' || t.dataset.target === 'v-rev') {
+        const tab = tabs.find(x => x.idx === v.tabIdx);
+        if (tab && tab.primers[pIdx]) {
+          if (t.dataset.target === 'v-fwd') v.userFwd = tab.primers[pIdx].seq;
+          else v.userRev = tab.primers[pIdx].seq;
+          _renderCloningBuilder();
+        }
+      } else {
+        const ii = parseInt(t.dataset.i);
+        const ins = _cloningState.inserts[ii];
+        const tab = ins ? tabs.find(x => x.idx === ins.tabIdx) : null;
+        if (tab && tab.primers[pIdx]) {
+          if (t.dataset.target === 'i-fwd') ins.userFwd = tab.primers[pIdx].seq;
+          else ins.userRev = tab.primers[pIdx].seq;
+          _renderCloningBuilder();
+        }
+      }
+      return;
+    }
+    const ii = parseInt(t.dataset.i);
+    if (!isNaN(ii) && _cloningState.inserts[ii]) {
+      const ins = _cloningState.inserts[ii];
+      if (t.classList.contains('cl-i-source')) { ins.source = t.value; _renderCloningBuilder(); }
+      else if (t.classList.contains('cl-i-orient')) { ins.orientation = parseInt(t.value) || 1; }
+      else if (t.classList.contains('cl-i-tab')) { ins.tabIdx = parseInt(t.value); ins.featureIdx = 0; _renderCloningBuilder(); }
+      else if (t.classList.contains('cl-i-reg')) { ins.regionMode = t.value; _renderCloningBuilder(); }
+      else if (t.classList.contains('cl-i-feat')) { ins.featureIdx = parseInt(t.value) || 0; }
+      else if (t.classList.contains('cl-i-rs')) { ins.rangeStart = parseInt(t.value) || 1; }
+      else if (t.classList.contains('cl-i-re')) { ins.rangeEnd = parseInt(t.value) || 1; }
+    }
+  });
+
+  clFragmentsList?.addEventListener('input', e => {
+    const t = e.target;
+    const v = _cloningState.vector;
+    if (t.id === 'cl-v-pname') v.pasteName = t.value;
+    else if (t.id === 'cl-v-pseq') v.pasteSeq = t.value;
+    else if (t.id === 'cl-v-ufwd') v.userFwd = t.value;
+    else if (t.id === 'cl-v-urev') v.userRev = t.value;
+    else if (t.id === 'cl-v-pos') v.insertPos = parseInt(t.value) || 1;
+    else if (t.id === 'cl-v-del') v.deleteEnd = parseInt(t.value) || 0;
+    else {
+      const ii = parseInt(t.dataset.i);
+      if (!isNaN(ii) && _cloningState.inserts[ii]) {
+        const ins = _cloningState.inserts[ii];
+        if (t.classList.contains('cl-i-pname')) ins.pasteName = t.value;
+        else if (t.classList.contains('cl-i-pseq')) ins.pasteSeq = t.value;
+        else if (t.classList.contains('cl-i-ufwd')) ins.userFwd = t.value;
+        else if (t.classList.contains('cl-i-urev')) ins.userRev = t.value;
+      }
+    }
+  });
+
+  clFragmentsList?.addEventListener('click', e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const ii = parseInt(btn.dataset.i);
+    if (isNaN(ii)) return;
+    if (btn.classList.contains('cl-ins-rm') && _cloningState.inserts.length > 1) {
+      _cloningState.inserts.splice(ii, 1);
+      _cloningState.ggCustomOh = [];
+      _renderCloningBuilder();
+    } else if (btn.classList.contains('cl-ins-up') && ii > 0) {
+      const tmp = _cloningState.inserts[ii - 1];
+      _cloningState.inserts[ii - 1] = _cloningState.inserts[ii];
+      _cloningState.inserts[ii] = tmp;
+      _renderCloningBuilder();
+    } else if (btn.classList.contains('cl-ins-dn') && ii < _cloningState.inserts.length - 1) {
+      const tmp = _cloningState.inserts[ii + 1];
+      _cloningState.inserts[ii + 1] = _cloningState.inserts[ii];
+      _cloningState.inserts[ii] = tmp;
+      _renderCloningBuilder();
+    }
+  });
+
+  // Golden Gate overhang editing & reset
+  clGgOhGrid?.addEventListener('input', e => {
+    const inp = e.target.closest('.cl-gg-oh-in');
+    if (!inp) return;
+    const j = parseInt(inp.dataset.j);
+    _cloningState.ggCustomOh[j] = cleanDnaSeq(inp.value);
+  });
+  $('cl-gg-reset-oh')?.addEventListener('click', () => {
+    _cloningState.ggCustomOh = [];
+    _renderGgOverhangInputs();
+  });
+
+  // Fill Test User Primers from last Designed Primers
+  clCopyDesignedBtn?.addEventListener('click', () => {
+    const dp = _cloningState.lastDesignedPrimers;
+    if (!dp) return;
+    dp.forEach(p => {
+      if (p.fragIdx === 0) {
+        if (p.role === 'F') _cloningState.vector.userFwd = p.seq;
+        else _cloningState.vector.userRev = p.seq;
+      } else {
+        const ins = _cloningState.inserts[p.fragIdx - 1];
+        if (ins) {
+          if (p.role === 'F') ins.userFwd = p.seq;
+          else ins.userRev = p.seq;
+        }
+      }
+    });
+    _renderCloningBuilder();
+    showToast('Pre-filled user primer fields from designed primers', 'success');
+  });
+
+  // Run Assembly, Open Product, Copy Primers
+  $('cl-run-btn')?.addEventListener('click', runCloningAssembly);
+  clOpenProductBtn?.addEventListener('click', openAssembledPlasmidInNewTab);
+  clCopyPrimersBtn?.addEventListener('click', () => {
+    const plist = _cloningState.lastResult?.primers || [];
+    if (!plist.length) return;
+    const header = ['Primer', 'Fragment', "Sequence (5'->3')", 'Length (nt)', 'Anneal (nt)', 'Anneal Tm (C)', 'Full Tm (C)', 'GC%'];
+    const rows = plist.map(p => [p.name, p.fragName, p.seq, p.seq.length, p.annealLen, p.annealTm.toFixed(1), p.fullTm.toFixed(1), p.gc.toFixed(1) + '%'].join('\t'));
+    copyToClipboard([header.join('\t'), ...rows].join('\n'));
+    showToast(`Copied ${plist.length} primer(s) as TSV`, 'success');
+  });
+  clPrimersTbody?.addEventListener('click', e => {
+    const btn = e.target.closest('.cl-copy-one-primer');
+    if (!btn) return;
+    const p = _cloningState.lastResult?.primers?.[parseInt(btn.dataset.pidx)];
+    if (p) {
+      copyToClipboard(p.seq, btn);
+      showToast(`Copied ${p.name} (${p.seq.length} nt)`, 'success');
+    }
+  });
+
   // --- Feature Style Theme Modal ---
   const styleThemeModal = $('style-theme-modal');
   const styleThemeGrid = $('style-theme-grid');
@@ -11355,6 +13888,8 @@
     { title: 'Map Rotation', text: 'Use the rotation slider in the Plasmid section or press <kbd>R</kbd> to reset. Rotation is saved per project and included in exports.' },
     { title: 'Restriction Enzyme Finder', text: 'Click "Find Restriction Sites" in the Markers tab to search for enzyme cut sites. Filter by cut count, select enzymes to add as markers, or click <strong>Digest</strong> to simulate a restriction digest.' },
     { title: 'Restriction Digest & Virtual Gel', text: 'Press <kbd>D</kbd> or click the scissors icon in the toolbar to simulate single or multi-enzyme digests with Dam/Dcm/CpG methylation sensitivity. Inspect the digestion map, virtual gel (with preset or custom ladders), and fragment table, or open any digested fragment in a new tab.' },
+    { title: 'Primers & Cloning Studio', text: 'Manage 5\u2032\u21923\u2032 oligos with SantaLucia T<sub>m</sub> and overhang visualization in the <strong>Primers</strong> tab, or press <kbd>C</kbd> to open <strong>Cloning Studio</strong> for NEB HiFi (Gibson) and Golden Gate primer design &amp; testing.' },
+    { title: 'Origin Shift & Reverse Complement', text: 'Under the <strong>Plasmid</strong> section, set any base as position 1 (or right-click a feature \u2192 <em>Set origin here</em>), or reverse-complement the entire plasmid with full undo support.' },
     { title: 'GC Content Track', text: 'Enable the GC content plot in the Plasmid section. It shows a sliding-window GC% curve inside the backbone. Adjust window size and amplitude.' },
     { title: 'Export & Share', text: 'Press <kbd>Ctrl</kbd>+<kbd>S</kbd> or click the Export button. Choose SVG, PNG (1\u20134\u00d7), PDF (with optional feature table), GenBank (.gb), or JSON. Use the share button to generate a compressed link to your map.' },
     { title: 'Themes & Feature Styles', text: 'Click the palette icon to switch between 10 color themes. Use the droplet icon to apply feature style presets that set colors and shapes by type.' },
@@ -11611,6 +14146,7 @@
   function finishInit() {
     renderFeatureList();
     renderMarkerList();
+    if (typeof renderPrimerList === 'function') renderPrimerList();
     render();
     updateGcSectionState();
     updateReFinderBtn();

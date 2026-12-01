@@ -16,6 +16,9 @@ A browser-based plasmid map editor for molecular biology. Build, annotate, and e
 - **GC content track** - sliding-window GC% plot inside the backbone
 - **Restriction enzyme analysis** - 100 built-in enzymes (Type II + Type IIS) with overhang visualization
 - **Restriction digest map & virtual agarose gel** - simulate single or multi-enzyme digests on circular or linear DNA with Dam/Dcm/CpG methylation sensitivity, color-coded digestion maps, virtual agarose gels (adjustable 0.5%–3.0% agarose, preset & custom DNA ladders including 1 kb Plus and 100 bp, Dark UV & Publication styles, single vs. combined lane comparison, optional uncut control), interactive fragment table with open-fragment-in-new-tab and sequence copy, and SVG/PNG/CSV export
+- **Whole-plasmid sequence tools** - reverse complement the entire plasmid (sequence, features, markers, and primers) or choose any base to become position 1 (circular origin shift), with full undo support
+- **Primers & binding visualization** - dedicated **Primers** tab storing 5′→3′ oligo sequences with SantaLucia (1998) nearest-neighbor Tm, GC%, 3′-anchored auto-binding, and directional primer arrows with 5′ overhang tail flags on circular and linear maps
+- **Cloning Studio (NEB HiFi / Gibson & Golden Gate)** - multi-fragment assembly (vector + 1–6 inserts from open tabs or pasted DNA) with automatic primer design, user-designed primer testing via in silico PCR + homology/Type IIS ligation verification, interactive assembly preview, primer order table (TSV), and one-click open assembled plasmid in a new tab
 - **Inline editing** - click any feature to edit name, color, position, label style, borders
 - **Multi-tab workspace** - up to 10 plasmids open simultaneously
 - **Undo/redo** - 50-level undo history
@@ -43,8 +46,8 @@ python3 -m http.server 8080
 
 ```
 app.html           Main application page
-plasmid.js         All application logic (~11,700 lines, single IIFE)
-plasmid.css        All styles (~2,500 lines)
+plasmid.js         All application logic (~14,000 lines, single IIFE)
+plasmid.css        All styles (~2,740 lines)
 index.html         Landing page
 landing.css        Landing page styles
 sw.js              Service worker for offline/PWA support
@@ -65,10 +68,10 @@ examples/          Example plasmid maps
 
 | Format | Extensions | Notes |
 |--------|-----------|-------|
-| GenBank | `.gb`, `.gbk` | Features, sequence, metadata. Multi-record files use first record. |
+| GenBank | `.gb`, `.gbk` | Features, primers (`primer_bind`), sequence, metadata. Multi-record files use first record. |
 | FASTA | `.fa`, `.fasta` | Sequence only, no features. |
-| SnapGene | `.dna` | Binary format. Features, sequence, topology. |
-| JSON | `.json` | PlasmidStudio's native format. Full state including styling. |
+| SnapGene | `.dna` | Binary format. Features, primers, sequence, topology. |
+| JSON | `.json` | PlasmidStudio's native format. Full state including primers and styling. |
 
 ### Export
 
@@ -77,9 +80,9 @@ examples/          Example plasmid maps
 | SVG | Vector, transparent background (plasmid map, digestion map, virtual gel, or combined digest figure) |
 | PNG | Raster, configurable resolution and background (plasmid map, virtual gel, or combined digest figure) |
 | PDF | Vector via jsPDF |
-| GenBank | Standard `.gb` with features and sequence |
-| JSON | Full project state, re-importable |
-| CSV | Restriction digest fragment table (copied to clipboard) |
+| GenBank | Standard `.gb` with features, bound `primer_bind` annotations, and sequence |
+| JSON | Full project state (including primers), re-importable |
+| CSV / TSV | Restriction digest fragment table (CSV) and Cloning Studio primer order table (TSV) copied to clipboard |
 
 ## Restriction Digest & Virtual Gel
 
@@ -99,6 +102,45 @@ If the currently open plasmid only has a length and no sequence, the digest dial
 - **Linked fragment table & open in new tab** - inspect fragment lengths, percentages, 1-based coordinates, 5′/3′ end enzymes and overhangs, overlapping features, and GC%; open any digested fragment in a **new PlasmidStudio tab** (with remapped feature coordinates and 5′/3′ cut-site markers, where it can be edited or saved/exported via the main Export menu) or copy its DNA sequence / CSV table
 - **Export & map sync** - export the digestion map (SVG), virtual gel (SVG/PNG), or combined publication figure (SVG/PNG), or add the selected cut sites directly to the main plasmid map as markers
 
+## Sequence Tools, Primers & Cloning Studio
+
+### Origin & Reverse Complement
+- **Set Position 1 (Origin Shift)**: Under **Plasmid → Origin & Strand**, enter any base number and click **Set Pos 1** (or right-click any feature → **Set origin (Pos 1) here**) to rotate the circular sequence, features, markers, and primers so that base becomes position 1.
+- **Reverse Complement Plasmid**: Click **Reverse Complement Plasmid** to reverse-complement the full sequence and automatically invert all feature coordinates/strands, marker positions, and primer bindings. Both operations are fully undoable (`Ctrl+Z`).
+
+### Primers Tab & Visualization
+- Open the **Primers** tab in the sidebar to add 5′→3′ primer sequences (or import existing primers automatically from **SnapGene `.dna`** and **GenBank `.gb`/`.gbk`** `primer_bind` annotations).
+- Automatically computes **SantaLucia (1998) nearest-neighbor Tm** (50 mM Na⁺, 500 nM oligo), **GC%**, and **3′-anchored binding sites** (including non-annealing 5′ tails/overhangs on circular and linear sequences).
+- Renders primers directly on both **circular** and **linear** maps as directional arrows with tilted dashed 5′ tail flaps when overhangs are present, with interactive hover tooltips, live inline editing, visibility toggles, URL share-link preservation, and GenBank `primer_bind` round-trip export.
+
+### Cloning Studio (`C` or toolbar link icon)
+- **NEB HiFi / Gibson Assembly**:
+  - Supports **multi-fragment circular assembly** (vector + 1 to 6 inserts sourced from other open tabs—full sequence, feature, or custom range—or pasted DNA).
+  - Vector can be linearized by **PCR amplification** (at any insertion site or deletion range) or **restriction digest** (1 or 2 enzymes).
+  - **Design Primers**: generates primers targeting configurable annealing Tm (default 60 °C, SantaLucia 1998) and overlap length (default 20 bp, balanced or on-insert placement).
+  - **Test User Primers**: paste your own primers (or pick saved primers / pre-fill from designed primers) to run in silico PCR and verify pairwise terminal homology overlaps across every junction.
+- **Golden Gate Assembly**:
+  - Supports Type IIS enzymes (`BsaI`, `BsmBI`, `Esp3I`, `BbsI`, `BpiI`, `SapI`, `BspQI`, `AarI`), warns on internal sites, and supports both PCR-linearized and Type IIS-digested destination vectors (automatically locking native vector overhangs).
+  - **Design Primers**: selects unique non-palindromic high-fidelity fusion overhangs (editable per junction) and builds complete primers with color-coded `5′ spacer | Type IIS site | spacer | overhang | annealing core`.
+  - **Test User Primers**: runs in silico PCR + exact Type IIS cleavage + sticky-end compatibility verification across all junctions.
+- **Output**: Interactive assembled plasmid preview, per-junction pass/warn/fail diagnostics, copyable primer order table (TSV), and **Open Assembled Plasmid in New Tab** (with remapped features, junction markers, and attached primers).
+
+## Fork Modifications & Changelog
+
+This fork extends upstream PlasmidStudio with SnapGene-inspired molecular biology and cloning workflows. **All new features in this fork were vibe coded with Gemini 4 Neon High.**
+
+### Annotated Modifications
+
+1. **Sequence Tools, Primers & Cloning Studio (Current Update)**
+   - **Whole-Plasmid Origin & Strand Tools** (`app.html`, `plasmid.js`, `plasmid.css`): Added **Reverse Complement Plasmid** and **Set Position 1 (Origin Shift)** controls in the Plasmid panel and feature right-click context menu, keeping sequence, features, markers, primers, and undo history synchronized.
+   - **Dedicated Primers Tab & Map Visualization** (`app.html`, `plasmid.js`, `plasmid.css`): Added a 3rd sidebar tab (`Primers`) with SantaLucia (1998) nearest-neighbor Tm, GC%, 3′-anchored auto-binding with 5′ tail detection, directional arrow + 5′ tail flap rendering on circular and linear SVGs, live inline editing, SnapGene `.dna` / GenBank `primer_bind` import & export, and URL share-link persistence.
+   - **Cloning Studio — NEB HiFi (Gibson) & Golden Gate** (`app.html`, `plasmid.js`, `plasmid.css`): Added `#cloning-modal` (shortcut `C`) supporting multi-fragment assembly (vector + 1–6 inserts from open tabs or pasted DNA), automatic primer design, user-designed primer testing (in silico PCR + homology/Type IIS ligation verification), interactive assembly preview SVG, copyable TSV primer order table, and **Open Assembled Plasmid in New Tab**.
+   - **Landing Page & PWA Cache** (`index.html`, `sw.js`, `README.md`): Updated landing metadata and bumped the Service Worker cache version.
+
+2. **Restriction Digestion Map & Virtual Agarose Gel (Previous Fork Commit `46181b3`)**
+   - **Digest & Virtual Gel Engine** (`app.html`, `plasmid.js`, `plasmid.css`): Added `#digest-modal` (shortcut `D`) with circular/linear multi-enzyme digestion, Dam/Dcm/CpG complete methylation blocking (plus Dam-dependent `DpnI`), interactive digestion map, virtual agarose gel (0.5%–3.0% agarose, Dark UV & Publication themes, 7 built-in ladders + custom DNA ladders stored in `localStorage` with 1 kb Plus / 100 bp starters), fragment table with **Open Fragment in New Tab**, and SVG/PNG/CSV export.
+   - **Built-in Template Sequences** (`plasmid.js`): Embedded full reference DNA sequences for `pUC19` and `pET-28a(+)` and kept `Find Restriction Sites` and `Restriction Digest & Gel` always accessible in the Markers tab.
+
 ## Coordinates
 
 PlasmidStudio uses **1-based inclusive** coordinates, matching the convention used by Geneious, SnapGene, and GenBank. A feature at positions 100-200 spans 101 base pairs.
@@ -111,6 +153,7 @@ Works in all modern browsers (Chrome, Firefox, Safari, Edge). No IE support. Req
 
 MIT - free for any use. All generated figures may be used freely in publications, presentations, theses, and commercial work.
 
-## Author
+## Developers
 
-Christopher Acatay
+- **Christopher Acatay** — Original Author of PlasmidStudio
+- **Roenick Olmo** — Fork Developer (new molecular biology, digestion, primer, and cloning features vibe coded with **Gemini 4 Neon High**)

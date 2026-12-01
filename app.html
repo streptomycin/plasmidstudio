@@ -96,6 +96,16 @@
           <label>Base pairs per row <span style="font-weight:400;color:var(--text-muted)">(0 = single row)</span></label>
           <input type="number" id="linear-bp-per-row" min="0" step="100" value="0" style="width:100%" aria-label="Base pairs per row">
         </div>
+        <div class="seq-tools-block">
+          <label>Origin &amp; Strand</label>
+          <div class="origin-row">
+            <input type="number" id="set-origin-pos" min="1" value="1" placeholder="Base #" aria-label="New position 1 base">
+            <button class="btn-sm btn-secondary" id="set-origin-btn" title="Rotate coordinates so the chosen base becomes position 1">Set Pos 1</button>
+          </div>
+          <button class="btn-secondary seq-revcomp-btn" id="plasmid-revcomp-btn" title="Reverse complement the entire plasmid sequence, features, markers, and primers">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>Reverse Complement Plasmid
+          </button>
+        </div>
       </div>
     </div>
 
@@ -132,11 +142,12 @@
     </div>
   </div>
 
-  <!-- Bottom: Tabbed Features / Markers -->
+  <!-- Bottom: Tabbed Features / Markers / Primers -->
   <div class="panel-bottom">
     <div class="panel-tabs" id="panel-tabs">
       <button class="active" data-tab="features-tab">Features</button>
       <button data-tab="markers-tab">Markers</button>
+      <button data-tab="primers-tab">Primers</button>
     </div>
     <div class="tab-pane active" id="features-tab">
       <div class="section" id="add-panel">
@@ -221,6 +232,33 @@
           <button id="bulk-re-btn" class="btn-sm btn-secondary" title="Style restriction enzyme markers only" style="display:none"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>Style RE</button>
         </div>
         <ul id="marker-list" class="item-list" role="list" aria-label="Markers"></ul>
+      </div>
+    </div>
+    <div class="tab-pane" id="primers-tab">
+      <div class="section" id="add-primer-panel">
+        <h3 class="collapsible" data-target="add-primer-body">Add Primer</h3>
+        <div class="section-body" id="add-primer-body">
+          <label>Name</label>
+          <input type="text" id="p-name" placeholder="e.g. M13-Fwd" maxlength="60">
+          <label>Sequence (5&prime; &rarr; 3&prime;)</label>
+          <textarea id="p-seq" rows="2" placeholder="e.g. GTAAAACGACGGCCAGT" spellcheck="false" aria-label="Primer sequence 5 prime to 3 prime"></textarea>
+          <div id="p-seq-preview" class="primer-seq-preview"></div>
+          <div class="two-col">
+            <div><label>Color</label><input type="color" id="p-color" value="#7c3aed"></div>
+            <div class="primer-vis-wrap">
+              <div class="check-row" style="margin-top:18px"><input type="checkbox" id="p-show-all" checked><label for="p-show-all">Show on map</label></div>
+            </div>
+          </div>
+          <div id="add-primer-error" class="error-msg" style="display:none"></div>
+          <button class="btn-primary" id="add-primer-btn">Add Primer</button>
+          <div class="re-divider"><span>or</span></div>
+          <button class="btn-secondary" id="open-cloning-from-primers" title="Design or test primers for NEB HiFi (Gibson) and Golden Gate cloning">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Cloning Studio (HiFi / Golden Gate)
+          </button>
+        </div>
+      </div>
+      <div class="section">
+        <ul id="primer-list" class="item-list" role="list" aria-label="Primers"></ul>
       </div>
     </div>
   </div>
@@ -338,6 +376,9 @@
     <span class="toolbar-overflow-items">
     <button class="toolbar-btn" id="toolbar-digest" title="Restriction Digest &amp; Gel (D)" aria-label="Restriction digest and virtual gel">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+    </button>
+    <button class="toolbar-btn" id="toolbar-cloning" title="Cloning Studio: HiFi &amp; Golden Gate (C)" aria-label="Cloning Studio for NEB HiFi and Golden Gate assembly">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
     </button>
     <button class="toolbar-btn" id="open-style-themes" title="Feature Styles" aria-label="Feature style themes">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
@@ -509,6 +550,7 @@
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>+</kbd> / <kbd>-</kbd></span><span class="shortcut-desc">Move feature to outer / inner ring</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>L</kbd></span><span class="shortcut-desc">Toggle circular / linear view</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>D</kbd></span><span class="shortcut-desc">Open restriction digest &amp; gel</span></div>
+        <div class="info-shortcut"><span class="shortcut-keys"><kbd>C</kbd></span><span class="shortcut-desc">Open Cloning Studio (HiFi / Golden Gate)</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>R</kbd></span><span class="shortcut-desc">Reset map rotation</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>↑</kbd> / <kbd>↓</kbd></span><span class="shortcut-desc">Navigate feature / marker list</span></div>
         <div class="info-shortcut"><span class="shortcut-keys"><kbd>Tab</kbd></span><span class="shortcut-desc">Switch between features and markers</span></div>
@@ -913,6 +955,7 @@
     <button id="feat-ctx-style-type"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg><span id="feat-ctx-style-label">Style all genes</span></button>
     <button id="feat-ctx-hide-type"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span id="feat-ctx-hide-label">Hide all genes</span></button>
     <button id="feat-ctx-select"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>Select</button>
+    <button id="feat-ctx-set-origin"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="3" x2="12" y2="9"/></svg>Set origin (Pos 1) here</button>
     <hr class="ctx-divider"/>
     <button id="feat-ctx-duplicate"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Duplicate</button>
     <button id="feat-ctx-delete" class="danger"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Delete</button>
@@ -1261,6 +1304,138 @@
               </thead>
               <tbody id="digest-frag-tbody"></tbody>
             </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- Cloning Studio Modal (NEB HiFi / Gibson & Golden Gate) -->
+  <div id="cloning-modal" class="modal-overlay cloning-modal-overlay" role="dialog" aria-modal="true" aria-label="Cloning Studio">
+    <div class="modal-card cloning-modal-card">
+      <div class="digest-header cloning-header">
+        <div class="digest-header-left">
+          <svg class="digest-header-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <div>
+            <div class="digest-title">Cloning Studio</div>
+            <div class="digest-subtitle" id="cloning-subtitle">NEB HiFi (Gibson) &amp; Golden Gate Assembly</div>
+          </div>
+        </div>
+        <div class="digest-header-controls">
+          <div class="dir-toggle cloning-method-toggle" id="cloning-method-toggle" role="tablist" aria-label="Cloning method">
+            <button class="active" data-method="hifi" role="tab" aria-selected="true">NEB HiFi / Gibson</button>
+            <button data-method="goldengate" role="tab" aria-selected="false">Golden Gate</button>
+          </div>
+          <div class="dir-toggle cloning-mode-toggle" id="cloning-mode-toggle" role="group" aria-label="Primer mode">
+            <button class="active" data-mode="design">Design Primers</button>
+            <button data-mode="test">Test User Primers</button>
+          </div>
+          <button id="cloning-close" class="digest-close-btn" aria-label="Close">&times;</button>
+        </div>
+      </div>
+
+      <!-- Method-specific parameters strip -->
+      <div class="cloning-params-bar" id="cloning-params-bar">
+        <div class="cloning-param-group" id="cloning-hifi-params">
+          <label>Overlap (bp) <input type="number" id="cl-hifi-overlap" min="15" max="40" value="20"></label>
+          <label>Target T<sub>m</sub> (&deg;C) <input type="number" id="cl-hifi-tm" min="48" max="72" value="60"></label>
+          <label>Overlap placement
+            <select id="cl-hifi-split">
+              <option value="balanced" selected>Balanced (split)</option>
+              <option value="insert">On insert primers</option>
+            </select>
+          </label>
+        </div>
+        <div class="cloning-param-group" id="cloning-gg-params" style="display:none">
+          <label>Type IIS Enzyme
+            <select id="cl-gg-enzyme">
+              <option value="BsaI" selected>BsaI (GGTCTC, 4 nt)</option>
+              <option value="BsmBI">BsmBI (CGTCTC, 4 nt)</option>
+              <option value="Esp3I">Esp3I (CGTCTC, 4 nt)</option>
+              <option value="BbsI">BbsI (GAAGAC, 4 nt)</option>
+              <option value="BpiI">BpiI (GAAGAC, 4 nt)</option>
+              <option value="SapI">SapI (GCTCTTC, 3 nt)</option>
+              <option value="BspQI">BspQI (GCTCTTC, 3 nt)</option>
+              <option value="AarI">AarI (CACCTGC, 4 nt)</option>
+            </select>
+          </label>
+          <label>Target T<sub>m</sub> (&deg;C) <input type="number" id="cl-gg-tm" min="48" max="72" value="60"></label>
+          <label>5&prime; spacer (nt) <input type="number" id="cl-gg-spacer" min="3" max="8" value="6"></label>
+        </div>
+        <div class="cloning-param-right">
+          <label class="cloning-name-field">Product name <input type="text" id="cl-product-name" placeholder="e.g. pUC19-Insert" maxlength="80"></label>
+          <button class="btn-sm btn-secondary" id="cl-copy-designed-to-test" style="display:none" title="Pre-fill the Test User Primers fields with auto-designed primers so you can edit and test them">Fill from Designed</button>
+          <button class="btn-sm cloning-run-btn" id="cl-run-btn">Run Assembly</button>
+        </div>
+      </div>
+
+      <!-- Main split: Left = Fragment Builder, Right = Assembly Preview + Diagnostics + Primers -->
+      <div class="cloning-workspace">
+        <!-- Left: Vector + Inserts Builder -->
+        <div class="cloning-builder-pane">
+          <div class="cloning-pane-head">
+            <span>Assembly Fragments</span>
+            <button class="btn-sm btn-secondary" id="cl-add-insert-btn">+ Add Insert</button>
+          </div>
+          <div class="cloning-fragments-scroll" id="cl-fragments-list"></div>
+          <!-- Golden Gate editable junction overhangs (shown in GG design mode) -->
+          <div class="cloning-gg-overhangs" id="cl-gg-overhangs-wrap" style="display:none">
+            <div class="cloning-gg-oh-head">
+              <span>Junction Overhangs (5&prime; &rarr; 3&prime; top strand)</span>
+              <button class="btn-sm btn-secondary" id="cl-gg-reset-oh" title="Reset overhangs to auto high-fidelity set">Auto</button>
+            </div>
+            <div class="cloning-gg-oh-grid" id="cl-gg-oh-grid"></div>
+          </div>
+        </div>
+
+        <!-- Right: Results (Map, Diagnostics, Primer Table) -->
+        <div class="cloning-results-pane">
+          <div class="cloning-results-top">
+            <div class="cloning-map-wrap">
+              <div class="cloning-pane-head">
+                <span>Assembled Construct Preview</span>
+                <span class="cloning-result-badge" id="cl-result-badge">Configure fragments &amp; run</span>
+              </div>
+              <div class="cloning-map-stage">
+                <svg id="cl-assembly-svg" viewBox="0 0 420 420" role="img" aria-label="Assembled plasmid preview"></svg>
+              </div>
+            </div>
+            <div class="cloning-diag-wrap">
+              <div class="cloning-pane-head">
+                <span>Assembly &amp; Junction Check</span>
+              </div>
+              <div class="cloning-diag-body" id="cl-diag-body">
+                <div class="cl-diag-empty">Configure your vector and insert(s) on the left and click <strong>Run Assembly</strong> to design or test primers and preview the assembled plasmid.</div>
+              </div>
+              <div class="cloning-action-bar">
+                <button class="btn-primary cloning-open-btn" id="cl-open-product-btn" disabled>Open Assembled Plasmid in New Tab</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cloning-primers-section">
+            <div class="cloning-pane-head">
+              <span id="cl-primers-title">Primers</span>
+              <div class="cloning-primers-actions">
+                <button class="btn-sm btn-secondary" id="cl-copy-primers-btn" disabled>Copy Primers (TSV)</button>
+              </div>
+            </div>
+            <div class="cloning-primers-table-wrap">
+              <table class="digest-table cloning-primers-table">
+                <thead>
+                  <tr>
+                    <th>Primer</th>
+                    <th>Fragment</th>
+                    <th>Sequence (5&prime; &rarr; 3&prime;)</th>
+                    <th>Len</th>
+                    <th>Anneal</th>
+                    <th>T<sub>m</sub> (Anneal / Full)</th>
+                    <th>GC%</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="cl-primers-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
