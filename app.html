@@ -267,6 +267,13 @@
               <div class="check-row" style="margin-top:18px"><input type="checkbox" id="p-show-all" checked><label for="p-show-all">Show on map</label></div>
             </div>
           </div>
+          <div class="primer-match-opts">
+            <div class="check-row"><input type="checkbox" id="p-allow-mm" checked><label for="p-allow-mm" title="Find primer binding sites that contain internal mismatches, IUPAC degenerate bases, or small insertions/deletions">Allow mismatches &amp; gaps</label></div>
+            <div class="primer-mm-limits" id="p-mm-limits">
+              <label title="Maximum allowed base mismatches in annealed region">Max mm <input type="number" id="p-max-mm" min="0" max="8" value="3"></label>
+              <label title="Maximum allowed insertion/deletion gap bases in annealed region">Max gaps <input type="number" id="p-max-gaps" min="0" max="6" value="3"></label>
+            </div>
+          </div>
           <div id="add-primer-error" class="error-msg" style="display:none"></div>
           <button class="btn-primary" id="add-primer-btn">Add Primer</button>
         </div>
@@ -682,6 +689,9 @@
           <option value="60" selected>60 bp/row</option>
           <option value="80">80 bp/row</option>
           <option value="100">100 bp/row</option>
+          <option value="120">120 bp/row</option>
+          <option value="150">150 bp/row</option>
+          <option value="auto">Fit window</option>
         </select>
         <button type="button" class="btn-sm btn-secondary" id="seq-back-map-btn" title="Back to Map view">Map View</button>
       </div>

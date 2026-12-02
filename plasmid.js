@@ -858,17 +858,53 @@
     return (s || '').toUpperCase().replace(/[^ATCG]/g, '');
   }
 
+  function cleanPrimerSeq(s) {
+    return (s || '').toUpperCase().replace(/U/g, 'T').replace(/[^ATCGRYSWKMBDHVN]/g, '');
+  }
+
+  const _IUPAC_MASK = {
+    A: 1, C: 2, G: 4, T: 8, U: 8,
+    R: 5, Y: 10, S: 6, W: 9, K: 12, M: 3,
+    B: 14, D: 13, H: 11, V: 7, N: 15
+  };
+  function _iupacBaseMatch(a, b) {
+    const ma = _IUPAC_MASK[a] || 0;
+    const mb = _IUPAC_MASK[b] || 0;
+    return (ma & mb) !== 0;
+  }
+
+  // Global primer binding settings (configurable in Primers tab)
+  const primerBindCfg = {
+    allowMismatches: true,
+    maxMismatches: 3,
+    maxGaps: 3
+  };
+
   function calcGcPct(seq) {
-    const s = cleanDnaSeq(seq);
-    if (!s.length) return 0;
-    let gc = 0;
-    for (let i = 0; i < s.length; i++) if (s[i] === 'G' || s[i] === 'C') gc++;
-    return (gc / s.length) * 100;
+    const p = cleanPrimerSeq(seq);
+    if (!p.length) return 0;
+    let gc = 0, denom = 0;
+    for (let i = 0; i < p.length; i++) {
+      const c = p[i];
+      if (c === 'G' || c === 'C' || c === 'S') { gc += 1; denom += 1; }
+      else if (c === 'A' || c === 'T' || c === 'W') { denom += 1; }
+      else {
+        const m = _IUPAC_MASK[c] || 0;
+        const bits = ((m & 1) ? 1 : 0) + ((m & 2) ? 1 : 0) + ((m & 4) ? 1 : 0) + ((m & 8) ? 1 : 0);
+        const gcBits = ((m & 2) ? 1 : 0) + ((m & 4) ? 1 : 0);
+        if (bits > 0) { gc += gcBits / bits; denom += 1; }
+      }
+    }
+    return denom > 0 ? (gc / denom) * 100 : 0;
   }
 
   // SantaLucia (1998) unified nearest-neighbor Tm with salt correction (default 50 mM Na+, 500 nM primer)
   function calcPrimerTm(seq, opts) {
-    const s = cleanDnaSeq(seq);
+    const rawP = cleanPrimerSeq(seq);
+    // Replace any IUPAC ambiguity bases with a representative base for NN estimation
+    const repMap = { R: 'A', Y: 'C', S: 'G', W: 'A', K: 'G', M: 'A', B: 'C', D: 'A', H: 'A', V: 'G', N: 'A' };
+    let s = '';
+    for (let i = 0; i < rawP.length; i++) s += repMap[rawP[i]] || rawP[i];
     const n = s.length;
     if (n === 0) return 0;
     if (n < 6) {
@@ -902,40 +938,227 @@
     return isFinite(tm) ? Math.round(tm * 10) / 10 : 0;
   }
 
-  // Find 3'-anchored binding sites for a 5'->3' primer on a DNA template (supports 5' tails & circular wrap)
-  function findPrimerBindings(primerSeq, templateSeq, circular, minAnneal) {
-    const p = cleanDnaSeq(primerSeq);
-    const t = (templateSeq || '').toUpperCase().replace(/[^ATCGURYSWKMBDHVN]/g, '');
+  // Semi-global affine-gap DP aligning primer P[0..m-1] (free 5' tail, anchored 3' end) against template window W[0..w-1]
+  function _alignPrimerToWindow(P, W, maxMm, maxGaps) {
+    const m = P.length, w = W.length;
+    if (m < 8 || w < 8) return null;
+    const MATCH = 2, MISMATCH = -2, GAP_OPEN = -3.5, GAP_EXT = -1.5;
+    const NEG = -1e9;
+    const cols = w + 1;
+    // Flat Float32Arrays for speed: M (match/mm), I (gap in W = insertion in P), D (gap in P = deletion in P)
+    const M = new Float32Array((m + 1) * cols);
+    const I = new Float32Array((m + 1) * cols);
+    const D = new Float32Array((m + 1) * cols);
+    // Trackback codes in Uint8Array: 0=stop(free 5' start), 1=from M, 2=from I, 3=from D
+    const tbM = new Uint8Array((m + 1) * cols);
+    const tbI = new Uint8Array((m + 1) * cols); // 1=open from M, 2=extend I
+    const tbD = new Uint8Array((m + 1) * cols); // 1=open from M, 3=extend D
+
+    for (let j = 0; j <= w; j++) { M[j] = 0; I[j] = NEG; D[j] = NEG; }
+
+    for (let i = 1; i <= m; i++) {
+      const pi = P[i - 1];
+      const row = i * cols;
+      const prev = (i - 1) * cols;
+      M[row] = 0; I[row] = NEG; D[row] = NEG;
+      for (let j = 1; j <= w; j++) {
+        const idx = row + j;
+        // Gap in W (consume P[i-1])
+        const iOpen = M[prev + j] + GAP_OPEN;
+        const iExt = I[prev + j] + GAP_EXT;
+        if (iOpen >= iExt) { I[idx] = iOpen; tbI[idx] = 1; }
+        else { I[idx] = iExt; tbI[idx] = 2; }
+        // Gap in P (consume W[j-1])
+        const dOpen = M[row + j - 1] + GAP_OPEN;
+        const dExt = D[row + j - 1] + GAP_EXT;
+        if (dOpen >= dExt) { D[idx] = dOpen; tbD[idx] = 1; }
+        else { D[idx] = dExt; tbD[idx] = 3; }
+        // Match / mismatch
+        const sc = _iupacBaseMatch(pi, W[j - 1]) ? MATCH : MISMATCH;
+        let best = 0, src = 0;
+        const vM = M[prev + j - 1] + sc;
+        if (vM > best) { best = vM; src = 1; }
+        const vI = I[prev + j - 1] + sc;
+        if (vI > best) { best = vI; src = 2; }
+        const vD = D[prev + j - 1] + sc;
+        if (vD > best) { best = vD; src = 3; }
+        M[idx] = best;
+        tbM[idx] = src;
+      }
+    }
+
+    // Best end at 3' end of primer (row m)
+    let bestScore = 0, bestJ = -1;
+    const lastRow = m * cols;
+    for (let j = 1; j <= w; j++) {
+      if (M[lastRow + j] > bestScore) { bestScore = M[lastRow + j]; bestJ = j; }
+    }
+    if (bestJ < 1 || bestScore <= 0) return null;
+
+    // Backtrack from (m, bestJ) in state M
+    const ops = []; // { p, t, kind: 'M'|'X'|'I'|'D', pi, ti }
+    let i = m, j = bestJ, st = 1;
+    while (i > 0 && j > 0) {
+      const idx = i * cols + j;
+      if (st === 1) {
+        const src = tbM[idx];
+        if (src === 0 && M[idx] <= 0) break;
+        const isMatch = _iupacBaseMatch(P[i - 1], W[j - 1]);
+        ops.push({ p: P[i - 1], t: W[j - 1], kind: isMatch ? 'M' : 'X', pi: i - 1, ti: j - 1 });
+        i--; j--;
+        if (src === 0) break;
+        st = src;
+      } else if (st === 2) {
+        const src = tbI[idx];
+        ops.push({ p: P[i - 1], t: '-', kind: 'I', pi: i - 1, ti: j - 1 });
+        i--;
+        st = src;
+      } else {
+        const src = tbD[idx];
+        ops.push({ p: '-', t: W[j - 1], kind: 'D', pi: i - 1, ti: j - 1 });
+        j--;
+        st = src;
+      }
+    }
+    ops.reverse();
+
+    // Trim leading non-matches or tiny <=2 bp matching islands before a mismatch/gap (keeps 5' cloning tails clean)
+    let trimIdx = 0;
+    while (trimIdx < ops.length) {
+      while (trimIdx < ops.length && ops[trimIdx].kind !== 'M') trimIdx++;
+      // Count run of leading matches
+      let run = 0;
+      while (trimIdx + run < ops.length && ops[trimIdx + run].kind === 'M') run++;
+      if (run <= 2 && trimIdx + run < ops.length && ops[trimIdx + run].kind !== 'M') {
+        trimIdx += run;
+      } else {
+        break;
+      }
+    }
+    const cleanOps = ops.slice(trimIdx);
+    if (cleanOps.length < 8) return null;
+
+    let matches = 0, mismatches = 0, insertions = 0, deletions = 0;
+    let pStart = -1, tStartW = -1, tEndW = -1;
+    let alignP = '', alignMid = '', alignT = '';
+    for (const op of cleanOps) {
+      alignP += op.p;
+      alignT += op.t;
+      if (op.kind === 'M') { matches++; alignMid += '|'; }
+      else if (op.kind === 'X') { mismatches++; alignMid += '\u00b7'; }
+      else if (op.kind === 'I') { insertions++; alignMid += ' '; }
+      else { deletions++; alignMid += ' '; }
+      if (op.p !== '-' && pStart < 0) pStart = op.pi;
+      if (op.t !== '-') {
+        if (tStartW < 0) tStartW = op.ti;
+        tEndW = op.ti;
+      }
+    }
+    const gaps = insertions + deletions;
+    if (mismatches > maxMm || gaps > maxGaps) return null;
+    if (pStart < 0 || tStartW < 0 || tEndW < tStartW) return null;
+
+    // Check 3' anchor quality (at least 1 exact 3' base or >=3 of last 5 bases matching)
+    let end3Exact = 0;
+    for (let k = cleanOps.length - 1; k >= 0 && cleanOps[k].kind === 'M'; k--) end3Exact++;
+    const tail5 = cleanOps.slice(-5);
+    const last5Matches = tail5.filter(o => o.kind === 'M').length;
+    if (end3Exact < 1 && last5Matches < 3) return null;
+
+    const identity = (matches / cleanOps.length) * 100;
+    if (identity < 72) return null;
+
+    return {
+      score: bestScore,
+      pStart, tStartW, tEndW,
+      matches, mismatches, gaps, insertions, deletions,
+      identity: Math.round(identity * 10) / 10,
+      alignP, alignMid, alignT
+    };
+  }
+
+  // Find binding sites for a 5'->3' primer on a DNA template (supports 5' tails, IUPAC codes, circular wrap, mismatches & gaps)
+  function findPrimerBindings(primerSeq, templateSeq, circular, minAnneal, opts) {
+    const p = cleanPrimerSeq(primerSeq);
+    const t = (templateSeq || '').toUpperCase().replace(/U/g, 'T').replace(/[^ATCGRYSWKMBDHVN]/g, '');
     const tLen = t.length;
     if (p.length < 10 || tLen < 10) return [];
     const isCirc = circular !== undefined ? circular : true;
-    const seedLen = Math.min(p.length, Math.max(10, minAnneal || 14));
-    const seed = p.slice(p.length - seedLen);
-    const wrapLen = isCirc ? Math.min(p.length, tLen - 1) : 0;
+    const minA = Math.min(p.length, Math.max(10, minAnneal || 12));
+    const allowMm = opts && opts.allowMismatches !== undefined ? !!opts.allowMismatches : !!primerBindCfg.allowMismatches;
+    const maxMm = allowMm ? (opts && opts.maxMismatches !== undefined ? opts.maxMismatches : primerBindCfg.maxMismatches) : 0;
+    const maxGaps = allowMm ? (opts && opts.maxGaps !== undefined ? opts.maxGaps : primerBindCfg.maxGaps) : 0;
+
+    const wrapLen = isCirc ? Math.min(p.length + maxGaps + 4, tLen - 1) : 0;
     const searchSeq = wrapLen > 0 ? t + t.slice(0, wrapLen) : t;
     const baseAt = idx => {
       if (isCirc) return t[((idx % tLen) + tLen) % tLen];
       return (idx >= 0 && idx < tLen) ? t[idx] : '';
     };
+    const sliceTemplate = (start0, len) => {
+      let s = '';
+      for (let k = 0; k < len; k++) s += baseAt(start0 + k);
+      return s;
+    };
     const wrap1 = idx0 => isCirc ? (((idx0 % tLen) + tLen) % tLen) + 1 : idx0 + 1;
 
     const hits = [];
-    const seen = new Set();
+    const seenExact = new Set();
+    const hasIupac = /[^ATCG]/.test(p);
 
-    // 1. Forward strand (+1): primer 5'->3' matches top strand left-to-right
-    let pos = -1;
-    while ((pos = searchSeq.indexOf(seed, pos + 1)) !== -1) {
-      if (pos >= tLen) break;
-      // End of seed (3' end of primer) on template (0-based)
+    // Helper to build exact hit object
+    const makeExactHit = (strand, start1, end1, annealLen, exactStart0) => {
+      const annealSeq = p.slice(p.length - annealLen);
+      const tailSeq = p.slice(0, p.length - annealLen);
+      const tSlice = strand === 1 ? sliceTemplate(exactStart0, annealLen) : revComp(sliceTemplate(exactStart0, annealLen));
+      return {
+        strand, start: start1, end: end1,
+        wraps: isCirc && start1 > end1,
+        annealSeq, tailSeq, annealLen, tailLen: tailSeq.length,
+        mismatches: 0, gaps: 0, insertions: 0, deletions: 0, identity: 100,
+        alignP: annealSeq, alignMid: '|'.repeat(annealLen), alignT: tSlice,
+        annealTm: calcPrimerTm(annealSeq), fullTm: calcPrimerTm(p),
+        gc: calcGcPct(p), _score: annealLen * 2 + 10
+      };
+    };
+
+    // --- Phase A: Fast exact / IUPAC 3'-anchored matches ---
+    const seedLen = Math.min(p.length, minA);
+    const seed = p.slice(p.length - seedLen);
+    const rcP = revComp(p);
+    const rcSeed = rcP.slice(0, seedLen);
+
+    const findSeedPositions = (pat) => {
+      const out = [];
+      if (!hasIupac && !/[^ATCG]/.test(pat)) {
+        let pos = -1;
+        while ((pos = searchSeq.indexOf(pat, pos + 1)) !== -1) {
+          if (pos >= tLen) break;
+          out.push(pos);
+        }
+      } else {
+        const limit = isCirc ? tLen : (tLen - pat.length + 1);
+        for (let i = 0; i < limit; i++) {
+          let ok = true;
+          for (let k = 0; k < pat.length; k++) {
+            if (!_iupacBaseMatch(pat[k], searchSeq[i + k])) { ok = false; break; }
+          }
+          if (ok) out.push(i);
+        }
+      }
+      return out;
+    };
+
+    // Forward (+1) exact/IUPAC
+    for (const pos of findSeedPositions(seed)) {
       const end0 = pos + seedLen - 1;
-      // Extend backwards from seed start toward primer 5' end
       let ext = 0;
       const maxExt = p.length - seedLen;
       while (ext < maxExt) {
         const pIdx = p.length - seedLen - 1 - ext;
         const tIdx = pos - 1 - ext;
         if (!isCirc && tIdx < 0) break;
-        if (baseAt(tIdx) !== p[pIdx]) break;
+        if (!_iupacBaseMatch(p[pIdx], baseAt(tIdx))) break;
         ext++;
       }
       const annealLen = seedLen + ext;
@@ -943,55 +1166,147 @@
       const start1 = wrap1(start0);
       const end1 = wrap1(end0);
       const key = `+:${start1}:${end1}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        const annealSeq = p.slice(p.length - annealLen);
-        const tailSeq = p.slice(0, p.length - annealLen);
-        hits.push({
-          strand: 1, start: start1, end: end1,
-          wraps: start1 > end1,
-          annealSeq, tailSeq, annealLen, tailLen: tailSeq.length,
-          annealTm: calcPrimerTm(annealSeq), fullTm: calcPrimerTm(p),
-          gc: calcGcPct(p)
-        });
+      if (!seenExact.has(key)) {
+        seenExact.add(key);
+        hits.push(makeExactHit(1, start1, end1, annealLen, start0));
       }
     }
 
-    // 2. Reverse strand (-1): revComp(seed) matches top strand; primer 3' end is at pos, extends right on top strand
-    const rcSeed = revComp(seed);
-    const rcP = revComp(p); // rcP[0..seedLen-1] === rcSeed
-    pos = -1;
-    while ((pos = searchSeq.indexOf(rcSeed, pos + 1)) !== -1) {
-      if (pos >= tLen) break;
+    // Reverse (-1) exact/IUPAC
+    for (const pos of findSeedPositions(rcSeed)) {
       let ext = 0;
       const maxExt = p.length - seedLen;
       while (ext < maxExt) {
         const rcIdx = seedLen + ext;
         const tIdx = pos + seedLen + ext;
         if (!isCirc && tIdx >= tLen) break;
-        if (baseAt(tIdx) !== rcP[rcIdx]) break;
+        if (!_iupacBaseMatch(rcP[rcIdx], baseAt(tIdx))) break;
         ext++;
       }
       const annealLen = seedLen + ext;
-      const start0 = pos;                  // 3' end of rev primer on top strand
-      const end0 = pos + annealLen - 1;    // 5' annealing end of rev primer on top strand
+      const start0 = pos;
+      const end0 = pos + annealLen - 1;
       const start1 = wrap1(start0);
       const end1 = wrap1(end0);
       const key = `-:${start1}:${end1}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        const annealSeq = p.slice(p.length - annealLen);
-        const tailSeq = p.slice(0, p.length - annealLen);
+      if (!seenExact.has(key)) {
+        seenExact.add(key);
+        hits.push(makeExactHit(-1, start1, end1, annealLen, start0));
+      }
+    }
+
+    // --- Phase B: Seed-and-extend banded DP for mismatches & gaps (e.g., SDM / degenerate primers) ---
+    if (allowMm && (maxMm > 0 || maxGaps > 0) && p.length >= 12) {
+      const kLen = Math.min(6, Math.floor(p.length / 2));
+      const pad = maxGaps + 3;
+      // Collect candidate loci as Map<strand:bucket, { strand, estStart0, estEnd0, votes }>
+      const candidates = new Map();
+      const addCand = (strand, estStart0, estEnd0) => {
+        const normStart = isCirc ? ((estStart0 % tLen) + tLen) % tLen : Math.max(0, estStart0);
+        const bucket = `${strand}:${Math.round(normStart / (maxGaps + 3))}`;
+        const prev = candidates.get(bucket);
+        if (prev) prev.votes++;
+        else candidates.set(bucket, { strand, estStart0: normStart, estEnd0, votes: 1 });
+      };
+
+      // Always seed existing exact hits that have an unaligned 5' tail >= 4 nt (could be SDM 5' arm across a mutation!)
+      hits.forEach(h => {
+        if (h.tailLen >= 4) {
+          if (h.strand === 1) addCand(1, (h.start - 1) - h.tailLen, h.end - 1);
+          else addCand(-1, h.start - 1, (h.end - 1) + h.tailLen);
+        }
+      });
+
+      // Extract spaced k-mer seeds along primer (only pure ATCG seeds for instant indexOf speed)
+      const seedOffsets = [];
+      for (let off = 0; off <= p.length - kLen; off += 3) seedOffsets.push(off);
+      if (seedOffsets[seedOffsets.length - 1] !== p.length - kLen) seedOffsets.push(p.length - kLen);
+
+      for (const off of seedOffsets) {
+        const sub = p.slice(off, off + kLen);
+        if (/[^ATCG]/.test(sub)) continue;
+        // Forward seeds
+        let pos = -1, lim = 0;
+        while ((pos = searchSeq.indexOf(sub, pos + 1)) !== -1 && lim < 60) {
+          if (pos >= tLen) break;
+          addCand(1, pos - off, pos - off + p.length - 1);
+          lim++;
+        }
+        // Reverse seeds: rc(sub) aligns at offset (p.length - off - kLen) in rcP
+        const rcSub = revComp(sub);
+        const rcOff = p.length - off - kLen;
+        pos = -1; lim = 0;
+        while ((pos = searchSeq.indexOf(rcSub, pos + 1)) !== -1 && lim < 60) {
+          if (pos >= tLen) break;
+          addCand(-1, pos - rcOff, pos - rcOff + p.length - 1);
+          lim++;
+        }
+      }
+
+      // Evaluate top 40 candidate loci by seed votes
+      const topCands = [...candidates.values()].sort((a, b) => b.votes - a.votes).slice(0, 40);
+      for (const cand of topCands) {
+        const wStart0Raw = cand.estStart0 - pad;
+        const wStart0 = isCirc ? ((wStart0Raw % tLen) + tLen) % tLen : Math.max(0, wStart0Raw);
+        const desiredLen = p.length + 2 * pad;
+        const wLen = isCirc ? Math.min(desiredLen, tLen) : Math.min(desiredLen, tLen - wStart0);
+        if (wLen < minA) continue;
+        const topWin = sliceTemplate(wStart0, wLen);
+        const targetWin = cand.strand === 1 ? topWin : revComp(topWin);
+        const aln = _alignPrimerToWindow(p, targetWin, maxMm, maxGaps);
+        if (!aln || aln.matches < minA) continue;
+        if (aln.mismatches === 0 && aln.gaps === 0) continue; // Already handled by Phase A (unless IUPAC edge)
+
+        let start0, end0;
+        if (cand.strand === 1) {
+          start0 = wStart0 + aln.tStartW;
+          end0 = wStart0 + aln.tEndW;
+        } else {
+          start0 = wStart0 + (wLen - 1 - aln.tEndW);
+          end0 = wStart0 + (wLen - 1 - aln.tStartW);
+        }
+        const start1 = wrap1(start0);
+        const end1 = wrap1(end0);
+        const annealSeq = p.slice(aln.pStart);
+        const tailSeq = p.slice(0, aln.pStart);
+        const rawTm = calcPrimerTm(annealSeq);
+        const adjTm = Math.max(0, Math.round((rawTm - aln.mismatches * 1.5 - aln.gaps * 2.0) * 10) / 10);
+
         hits.push({
-          strand: -1, start: start1, end: end1,
-          wraps: start1 > end1,
-          annealSeq, tailSeq, annealLen, tailLen: tailSeq.length,
-          annealTm: calcPrimerTm(annealSeq), fullTm: calcPrimerTm(p),
-          gc: calcGcPct(p)
+          strand: cand.strand, start: start1, end: end1,
+          wraps: isCirc && start1 > end1,
+          annealSeq, tailSeq, annealLen: annealSeq.length, tailLen: tailSeq.length,
+          mismatches: aln.mismatches, gaps: aln.gaps,
+          insertions: aln.insertions, deletions: aln.deletions,
+          identity: aln.identity,
+          alignP: aln.alignP, alignMid: aln.alignMid, alignT: aln.alignT,
+          annealTm: adjTm, fullTm: calcPrimerTm(p),
+          gc: calcGcPct(p), _score: aln.score
         });
       }
     }
-    return hits.sort((a, b) => b.annealLen - a.annealLen || a.start - b.start);
+
+    // Deduplicate overlapping hits on the same strand at the same 3' anchor (upgrade partial exact hit to full SDM hit when it gains >= 4 matched bases!)
+    const dedup = [];
+    // Sort by best alignment quality: prefer higher effective score, then fewer edits, then longer matches
+    hits.sort((a, b) => {
+      const aQual = (a.annealLen - a.mismatches - a.gaps) * 2 - a.mismatches * 1.5 - a.gaps * 2;
+      const bQual = (b.annealLen - b.mismatches - b.gaps) * 2 - b.mismatches * 1.5 - b.gaps * 2;
+      return bQual - aQual || (a.mismatches + a.gaps) - (b.mismatches + b.gaps) || a.start - b.start;
+    });
+    for (const h of hits) {
+      const anchor3 = h.strand === 1 ? h.end : h.start;
+      const isDup = dedup.some(ex => {
+        if (ex.strand !== h.strand) return false;
+        const ex3 = ex.strand === 1 ? ex.end : ex.start;
+        let dist = Math.abs(anchor3 - ex3);
+        if (isCirc) dist = Math.min(dist, tLen - dist);
+        return dist <= Math.max(3, maxGaps + 1);
+      });
+      if (!isDup) dedup.push(h);
+    }
+
+    return dedup.sort((a, b) => (a.mismatches + a.gaps) - (b.mismatches + b.gaps) || b.annealLen - a.annealLen || a.start - b.start);
   }
 
   // Design an annealing primer from the 5' start of a target 5'->3' DNA string to hit targetTm (SantaLucia 1998)
@@ -3415,11 +3730,12 @@
           const strokeW = isSel ? 3.8 : 2.6;
 
           html += `<g class="primer-group" data-primer-idx="${pIdx}" data-bind-idx="${bIdx}" style="cursor:pointer">`;
+          const mmDash = ((b.mismatches || 0) > 0 || (b.gaps || 0) > 0) ? ' stroke-dasharray="4,2"' : '';
           if (b.strand === 1) {
             // Forward (+1): 5' at a1 -> 3' arrowhead at a2
             const bodyEnd = (a1 + Math.max(0.5, visualSweep - arrowDeg)) % 360;
             const dArc = describeArc(pr, a1, bodyEnd);
-            html += `<path d="${dArc}" fill="none" stroke="${pCol}" stroke-width="${strokeW}" stroke-linecap="round"/>`;
+            html += `<path d="${dArc}" fill="none" stroke="${pCol}" stroke-width="${strokeW}" stroke-linecap="round"${mmDash}/>`;
             const tip = polarToCart(a2, pr);
             const baseO = polarToCart(bodyEnd, pr + 4.2);
             const baseI = polarToCart(bodyEnd, pr - 4.2);
@@ -3434,7 +3750,7 @@
             // Reverse (-1): 5' at a2 -> 3' arrowhead at a1
             const bodyStart = (a1 + arrowDeg) % 360;
             const dArc = describeArc(pr, bodyStart, a2);
-            html += `<path d="${dArc}" fill="none" stroke="${pCol}" stroke-width="${strokeW}" stroke-linecap="round"/>`;
+            html += `<path d="${dArc}" fill="none" stroke="${pCol}" stroke-width="${strokeW}" stroke-linecap="round"${mmDash}/>`;
             const tip = polarToCart(a1, pr);
             const baseO = polarToCart(bodyStart, pr + 4.2);
             const baseI = polarToCart(bodyStart, pr - 4.2);
@@ -3955,14 +4271,15 @@
           const pCol = p.color || '#7c3aed';
           const isSel = pIdx === selectedPrimerIdx;
           html += `<g class="primer-group" data-primer-idx="${pIdx}" data-bind-idx="${bIdx}" style="cursor:pointer">`;
+          const mmDash = ((b.mismatches || 0) > 0 || (b.gaps || 0) > 0) ? ' stroke-dasharray="4,2"' : '';
           if (b.strand === 1) {
-            html += `<line x1="${x1.toFixed(1)}" y1="${py}" x2="${(xEnd - 5).toFixed(1)}" y2="${py}" stroke="${pCol}" stroke-width="${isSel ? 3 : 2.2}" stroke-linecap="round"/>`;
+            html += `<line x1="${x1.toFixed(1)}" y1="${py}" x2="${(xEnd - 5).toFixed(1)}" y2="${py}" stroke="${pCol}" stroke-width="${isSel ? 3 : 2.2}" stroke-linecap="round"${mmDash}/>`;
             html += `<polygon points="${xEnd.toFixed(1)},${py} ${(xEnd - 6).toFixed(1)},${py - 3.5} ${(xEnd - 6).toFixed(1)},${py + 3.5}" fill="${pCol}"/>`;
             if (b.tailLen > 0) {
               html += `<line x1="${x1.toFixed(1)}" y1="${py}" x2="${(x1 - 7).toFixed(1)}" y2="${py - 6}" stroke="${pCol}" stroke-width="1.8" stroke-dasharray="2,1.5"/>`;
             }
           } else {
-            html += `<line x1="${(x1 + 5).toFixed(1)}" y1="${py}" x2="${xEnd.toFixed(1)}" y2="${py}" stroke="${pCol}" stroke-width="${isSel ? 3 : 2.2}" stroke-linecap="round"/>`;
+            html += `<line x1="${(x1 + 5).toFixed(1)}" y1="${py}" x2="${xEnd.toFixed(1)}" y2="${py}" stroke="${pCol}" stroke-width="${isSel ? 3 : 2.2}" stroke-linecap="round"${mmDash}/>`;
             html += `<polygon points="${x1.toFixed(1)},${py} ${(x1 + 6).toFixed(1)},${py - 3.5} ${(x1 + 6).toFixed(1)},${py + 3.5}" fill="${pCol}"/>`;
             if (b.tailLen > 0) {
               html += `<line x1="${xEnd.toFixed(1)}" y1="${py}" x2="${(xEnd + 7).toFixed(1)}" y2="${py - 6}" stroke="${pCol}" stroke-width="1.8" stroke-dasharray="2,1.5"/>`;
@@ -5552,16 +5869,26 @@
 
     if (isPrimer) {
       const b = f.binding;
-      const pSeq = cleanDnaSeq(f.primerSeq);
+      const pSeq = cleanPrimerSeq(f.primerSeq);
       const gc = calcGcPct(pSeq).toFixed(1);
       const tm = b ? `${b.annealTm.toFixed(1)}\u00b0C` : `${calcPrimerTm(pSeq).toFixed(1)}\u00b0C`;
-      metaEl.textContent = `${b ? (b.strand === 1 ? 'Fwd (+)' : 'Rev (\u2212)') : 'Primer'} \u00b7 ${pSeq.length} nt \u00b7 Tm ${tm} \u00b7 GC ${gc}%`;
+      const hasMm = b && ((b.mismatches || 0) > 0 || (b.gaps || 0) > 0);
+      const mmDesc = hasMm
+        ? ` \u00b7 ${[b.mismatches ? `${b.mismatches} mm` : '', b.gaps ? `${b.gaps} gap${b.gaps > 1 ? 's' : ''}` : ''].filter(Boolean).join(', ')}`
+        : '';
+      metaEl.textContent = `${b ? (b.strand === 1 ? 'Fwd (+)' : 'Rev (\u2212)') : 'Primer'} \u00b7 ${pSeq.length} nt \u00b7 Tm ${tm} \u00b7 GC ${gc}%${mmDesc}`;
       rangeEl.textContent = b
-        ? `Binds ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()} (${b.annealLen} nt anneal${b.tailLen > 0 ? ` + ${b.tailLen} nt 5\u2032 tail` : ''})`
+        ? `Binds ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()} (${b.annealLen} nt anneal${b.tailLen > 0 ? ` + ${b.tailLen} nt 5\u2032 tail` : ''}${hasMm ? `, ${b.identity}% ID` : ''})`
         : 'Unbound on current sequence';
-      seqEl.textContent = b && b.tailLen > 0
-        ? `5\u2032-[${b.tailSeq.toLowerCase()}]${b.annealSeq}-3\u2032`
-        : `5\u2032-${pSeq}-3\u2032`;
+      if (hasMm && b.alignP && b.alignMid && b.alignT) {
+        seqEl.classList.add('tt-align');
+        seqEl.textContent = `5\u2032-${b.alignP}-3\u2032\n   ${b.alignMid}\n   ${b.alignT}`;
+      } else {
+        seqEl.classList.remove('tt-align');
+        seqEl.textContent = b && b.tailLen > 0
+          ? `5\u2032-[${b.tailSeq.toLowerCase()}]${b.annealSeq}-3\u2032`
+          : `5\u2032-${pSeq}-3\u2032`;
+      }
       seqEl.classList.add('visible');
       proteinEl.classList.remove('visible');
     } else if (isMarker) {
@@ -7681,7 +8008,7 @@
             if (b.strand === -1) loc = `complement(${loc})`;
             gb += `     ${'primer_bind'.padEnd(16)}${loc}\n`;
             gb += `                     /label="${p.name}"\n`;
-            gb += `                     /note="sequence: ${cleanDnaSeq(p.seq)}"\n`;
+            gb += `                     /note="sequence: ${cleanPrimerSeq(p.seq)}"\n`;
           }
         }
       }
@@ -7766,7 +8093,7 @@
     // Block 5: Primers XML
     if (primers.length > 0) {
       const primXmlParts = primers.filter(p => p.visible !== false && p.seq).map(p =>
-        `<Primer name="${xmlEsc(p.name)}" sequence="${xmlEsc(cleanDnaSeq(p.seq))}" color="${xmlEsc(p.color || '#7c3aed')}"/>`
+        `<Primer name="${xmlEsc(p.name)}" sequence="${xmlEsc(cleanPrimerSeq(p.seq))}" color="${xmlEsc(p.color || '#7c3aed')}"/>`
       );
       if (primXmlParts.length > 0) {
         pushBlock(5, enc.encode(`<Primers>${primXmlParts.join('')}</Primers>`));
@@ -7925,7 +8252,7 @@
     });
     state.primers = Array.isArray(s.pr) ? s.pr.map(o => ({
       name: o.n || o.name || 'Primer',
-      seq: cleanDnaSeq(o.s || o.seq || ''),
+      seq: cleanPrimerSeq(o.s || o.seq || ''),
       color: o.c || o.color || '#7c3aed',
       visible: o.v !== false && o.visible !== false
     })).filter(p => p.seq.length >= 10) : [];
@@ -8313,9 +8640,9 @@
       });
     }
     if (Array.isArray(s.primers)) {
-      s.primers = s.primers.filter(p => p && typeof p.seq === 'string' && cleanDnaSeq(p.seq).length >= 10).map(p => ({
+      s.primers = s.primers.filter(p => p && typeof p.seq === 'string' && cleanPrimerSeq(p.seq).length >= 10).map(p => ({
         name: (p.name || 'Primer').toString().slice(0, 60),
-        seq: cleanDnaSeq(p.seq),
+        seq: cleanPrimerSeq(p.seq),
         color: p.color || '#7c3aed',
         visible: p.visible !== false
       }));
@@ -11542,9 +11869,17 @@
   const $addPrimerError = $('add-primer-error');
   const $pShowAll = $('p-show-all');
 
+  function _formatPrimerMmTag(b) {
+    if (!b || (!b.mismatches && !b.gaps)) return '';
+    const parts = [];
+    if (b.mismatches > 0) parts.push(`${b.mismatches} mm`);
+    if (b.gaps > 0) parts.push(`${b.gaps} gap${b.gaps > 1 ? 's' : ''}`);
+    return parts.join(', ');
+  }
+
   function _updatePrimerInputPreview() {
     if (!$pSeqPreview) return;
-    const raw = cleanDnaSeq($pSeq.value);
+    const raw = cleanPrimerSeq($pSeq.value);
     if (!raw.length) { $pSeqPreview.innerHTML = ''; return; }
     const tm = calcPrimerTm(raw);
     const gc = calcGcPct(raw);
@@ -11555,7 +11890,8 @@
       if (hits.length > 0) {
         const b = hits[0];
         const dir = b.strand === 1 ? 'Fwd (+)' : 'Rev (\u2212)';
-        bindHtml = ` &middot; <span class="p-bind-ok">${hits.length === 1 ? `Binds ${dir} ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()}` : `${hits.length} binding sites`} (Anneal T<sub>m</sub> ${b.annealTm.toFixed(1)}&deg;C${b.tailLen > 0 ? `, +${b.tailLen} nt tail` : ''})</span>`;
+        const mmTag = _formatPrimerMmTag(b);
+        bindHtml = ` &middot; <span class="p-bind-ok">${hits.length === 1 ? `Binds ${dir} ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()}` : `${hits.length} binding sites`} (Anneal T<sub>m</sub> ${b.annealTm.toFixed(1)}&deg;C${b.tailLen > 0 ? `, +${b.tailLen} nt tail` : ''}${mmTag ? `, ${mmTag}` : ''})</span>`;
       } else {
         bindHtml = ' &middot; <span class="p-bind-none">No binding site found</span>';
       }
@@ -11571,6 +11907,25 @@
     showPrimersOnMap = !!$pShowAll.checked;
     render();
   });
+
+  // Wire mismatch & gap binding controls
+  const _refreshPrimerBindingsEverywhere = () => {
+    const allow = !!$('p-allow-mm')?.checked;
+    primerBindCfg.allowMismatches = allow;
+    primerBindCfg.maxMismatches = Math.max(0, Math.min(8, parseInt($('p-max-mm')?.value) || 0));
+    primerBindCfg.maxGaps = Math.max(0, Math.min(6, parseInt($('p-max-gaps')?.value) || 0));
+    const limWrap = $('p-mm-limits');
+    if (limWrap) limWrap.style.display = allow ? 'flex' : 'none';
+    if (typeof _seqViewState === 'object' && _seqViewState) _seqViewState._cachedSeq = '';
+    _updatePrimerInputPreview();
+    renderPrimerList();
+    if (viewMode === 'sequence' && typeof _renderSequenceView === 'function') _renderSequenceView(true);
+    else if (viewMode === 'linear') _renderLinear();
+    else render();
+  };
+  $('p-allow-mm')?.addEventListener('change', _refreshPrimerBindingsEverywhere);
+  $('p-max-mm')?.addEventListener('input', _refreshPrimerBindingsEverywhere);
+  $('p-max-gaps')?.addEventListener('input', _refreshPrimerBindingsEverywhere);
 
   function showPrimerError(msg) {
     if (!$addPrimerError) return;
@@ -11616,7 +11971,7 @@
     }
 
     primers.forEach((p, idx) => {
-      const pSeq = cleanDnaSeq(p.seq);
+      const pSeq = cleanPrimerSeq(p.seq);
       const hits = seq.length > 0 ? findPrimerBindings(pSeq, seq, isCirc, 12) : [];
       const b = hits[0] || null;
       const isHidden = p.visible === false;
@@ -11627,8 +11982,9 @@
       if (isHidden) li.classList.add('hidden-item');
       if (isSelected) li.classList.add('selected');
 
+      const mmTag = _formatPrimerMmTag(b);
       const bindBadge = b
-        ? `<span class="primer-badge bound">${b.strand === 1 ? '\u2192' : '\u2190'} ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()}${hits.length > 1 ? ` (\u00d7${hits.length})` : ''}</span>`
+        ? `<span class="primer-badge ${mmTag ? 'approx' : 'bound'}">${b.strand === 1 ? '\u2192' : '\u2190'} ${b.start.toLocaleString()}\u2013${b.end.toLocaleString()}${mmTag ? ` \u00b7 ${mmTag}` : ''}${hits.length > 1 ? ` (\u00d7${hits.length})` : ''}</span>`
         : `<span class="primer-badge unbound">Unbound</span>`;
       const tmText = b ? `${b.annealTm.toFixed(1)}\u00b0C` : `${calcPrimerTm(pSeq).toFixed(1)}\u00b0C`;
       const tailInfo = b && b.tailLen > 0 ? ` \u00b7 +${b.tailLen} tail` : '';
@@ -11682,15 +12038,20 @@
         editLi.className = 'inline-edit';
         const gc = calcGcPct(pSeq).toFixed(1);
         const fullTm = calcPrimerTm(pSeq).toFixed(1);
+        const mmInfo = _formatPrimerMmTag(b);
         const detailHtml = b
-          ? `Anneal: ${b.annealLen} nt (T<sub>m</sub> ${b.annealTm.toFixed(1)}&deg;C) &middot; Full T<sub>m</sub> ${fullTm}&deg;C &middot; GC ${gc}%`
+          ? `Anneal: ${b.annealLen} nt (T<sub>m</sub> ${b.annealTm.toFixed(1)}&deg;C${mmInfo ? `, ${mmInfo}, ${b.identity}% ID` : ''}) &middot; Full T<sub>m</sub> ${fullTm}&deg;C &middot; GC ${gc}%`
           : `Full T<sub>m</sub> ${fullTm}&deg;C &middot; GC ${gc}% &middot; Unbound`;
+        const alnHtml = (mmInfo && b.alignP && b.alignMid && b.alignT)
+          ? `<div class="primer-align-box">5\u2032-${escHtml(b.alignP)}-3\u2032\n   ${escHtml(b.alignMid)}\n   ${escHtml(b.alignT)}</div>`
+          : '';
         editLi.innerHTML = `
           <label>Name</label>
           <input type="text" class="pe-name" value="${escHtml(p.name)}" maxlength="60">
           <label>Sequence (5&prime; &rarr; 3&prime;)</label>
           <textarea class="pe-seq" rows="2" spellcheck="false" style="font-family:'SF Mono','Consolas',monospace;font-size:11px">${escHtml(pSeq)}</textarea>
-          <div class="pe-detail" style="font-size:10.5px;color:var(--text-muted);margin:-4px 0 8px">${detailHtml}</div>
+          <div class="pe-detail" style="font-size:10.5px;color:var(--text-muted);margin:-4px 0 6px">${detailHtml}</div>
+          <div class="pe-align-wrap">${alnHtml}</div>
           <div class="two-col">
             <div><label>Color</label><input type="color" class="pe-color" value="${p.color || '#7c3aed'}"></div>
             <div style="display:flex;align-items:flex-end;gap:4px">
@@ -11703,16 +12064,18 @@
         const seqIn = editLi.querySelector('.pe-seq');
         const colIn = editLi.querySelector('.pe-color');
         const detailEl = editLi.querySelector('.pe-detail');
+        const alignWrapEl = editLi.querySelector('.pe-align-wrap');
         const applyEdit = () => {
           pushUndoDebounced();
           p.name = nameIn.value.trim() || p.name;
-          const cleaned = cleanDnaSeq(seqIn.value);
+          const cleaned = cleanPrimerSeq(seqIn.value);
           if (cleaned.length > 0) p.seq = cleaned;
           p.color = colIn.value;
           // Live-update header row & inline metrics
-          const curSeq = cleanDnaSeq(p.seq);
+          const curSeq = cleanPrimerSeq(p.seq);
           const curHits = seq.length > 0 ? findPrimerBindings(curSeq, seq, isCirc, 12) : [];
           const cb = curHits[0] || null;
+          const cMm = _formatPrimerMmTag(cb);
           const sw = li.querySelector('.swatch');
           if (sw) sw.style.background = p.color || '#7c3aed';
           const nameDiv = li.querySelector('.fname > div');
@@ -11720,7 +12083,7 @@
           const metaDiv = li.querySelector('.primer-meta-line');
           if (metaDiv) {
             const cBadge = cb
-              ? `<span class="primer-badge bound">${cb.strand === 1 ? '\u2192' : '\u2190'} ${cb.start.toLocaleString()}\u2013${cb.end.toLocaleString()}${curHits.length > 1 ? ` (\u00d7${curHits.length})` : ''}</span>`
+              ? `<span class="primer-badge ${cMm ? 'approx' : 'bound'}">${cb.strand === 1 ? '\u2192' : '\u2190'} ${cb.start.toLocaleString()}\u2013${cb.end.toLocaleString()}${cMm ? ` \u00b7 ${cMm}` : ''}${curHits.length > 1 ? ` (\u00d7${curHits.length})` : ''}</span>`
               : `<span class="primer-badge unbound">Unbound</span>`;
             const cTm = cb ? `${cb.annealTm.toFixed(1)}\u00b0C` : `${calcPrimerTm(curSeq).toFixed(1)}\u00b0C`;
             const cTail = cb && cb.tailLen > 0 ? ` \u00b7 +${cb.tailLen} tail` : '';
@@ -11730,8 +12093,13 @@
             const cGc = calcGcPct(curSeq).toFixed(1);
             const cFullTm = calcPrimerTm(curSeq).toFixed(1);
             detailEl.innerHTML = cb
-              ? `Anneal: ${cb.annealLen} nt (T<sub>m</sub> ${cb.annealTm.toFixed(1)}&deg;C) &middot; Full T<sub>m</sub> ${cFullTm}&deg;C &middot; GC ${cGc}%`
+              ? `Anneal: ${cb.annealLen} nt (T<sub>m</sub> ${cb.annealTm.toFixed(1)}&deg;C${cMm ? `, ${cMm}, ${cb.identity}% ID` : ''}) &middot; Full T<sub>m</sub> ${cFullTm}&deg;C &middot; GC ${cGc}%`
               : `Full T<sub>m</sub> ${cFullTm}&deg;C &middot; GC ${cGc}% &middot; Unbound`;
+          }
+          if (alignWrapEl) {
+            alignWrapEl.innerHTML = (cMm && cb.alignP && cb.alignMid && cb.alignT)
+              ? `<div class="primer-align-box">5\u2032-${escHtml(cb.alignP)}-3\u2032\n   ${escHtml(cb.alignMid)}\n   ${escHtml(cb.alignT)}</div>`
+              : '';
           }
           scheduleRender();
           saveAllProjects();
@@ -11740,7 +12108,7 @@
         seqIn.addEventListener('input', applyEdit);
         colIn.addEventListener('input', applyEdit);
         editLi.querySelector('.pe-copy').addEventListener('click', () => {
-          copyToClipboard(cleanDnaSeq(p.seq));
+          copyToClipboard(cleanPrimerSeq(p.seq));
           showToast(`Copied ${p.name}`, 'success');
         });
         editLi.querySelector('.pe-done').addEventListener('click', deselectPrimer);
@@ -11752,9 +12120,9 @@
   $('add-primer-btn')?.addEventListener('click', () => {
     if ($addPrimerError) $addPrimerError.style.display = 'none';
     const name = ($pName.value || '').trim() || `Primer ${primers.length + 1}`;
-    const seq = cleanDnaSeq($pSeq.value);
+    const seq = cleanPrimerSeq($pSeq.value);
     if (seq.length < 10) {
-      showPrimerError('Enter a valid DNA primer sequence (at least 10 A/T/C/G bases).');
+      showPrimerError('Enter a valid DNA primer sequence (at least 10 bases, IUPAC codes supported).');
       return;
     }
     pushUndo();
@@ -11887,11 +12255,19 @@
     if (rev.length < 10) return { ok: false, error: 'Reverse primer must be at least 10 nt.' };
 
     const isCirc = circular !== undefined ? circular : true;
-    const fwdHits = findPrimerBindings(fwd, tpl, isCirc, 12).filter(h => h.strand === 1);
-    const revHits = findPrimerBindings(rev, tpl, isCirc, 12).filter(h => h.strand === -1);
+    const fwdHits = findPrimerBindings(fwd, tpl, isCirc, 12, { allowMismatches: false }).filter(h => h.strand === 1);
+    const revHits = findPrimerBindings(rev, tpl, isCirc, 12, { allowMismatches: false }).filter(h => h.strand === -1);
 
-    if (fwdHits.length === 0) return { ok: false, error: 'Forward primer does not anneal to template (3\u2032 end requires \u226512 nt exact match).' };
-    if (revHits.length === 0) return { ok: false, error: 'Reverse primer does not anneal to template (3\u2032 end requires \u226512 nt exact match).' };
+    if (fwdHits.length === 0) {
+      const approx = findPrimerBindings(fwd, tpl, isCirc, 12, { allowMismatches: true, maxMismatches: 4, maxGaps: 3 }).filter(h => h.strand === 1);
+      const hint = approx.length > 0 ? ` Closest approximate match at ${approx[0].start}\u2013${approx[0].end} has ${approx[0].mismatches} mismatch(es) and ${approx[0].gaps} gap(s).` : '';
+      return { ok: false, error: `Forward primer does not anneal exactly to template (3\u2032 end requires \u226512 nt exact match).${hint}` };
+    }
+    if (revHits.length === 0) {
+      const approx = findPrimerBindings(rev, tpl, isCirc, 12, { allowMismatches: true, maxMismatches: 4, maxGaps: 3 }).filter(h => h.strand === -1);
+      const hint = approx.length > 0 ? ` Closest approximate match at ${approx[0].start}\u2013${approx[0].end} has ${approx[0].mismatches} mismatch(es) and ${approx[0].gaps} gap(s).` : '';
+      return { ok: false, error: `Reverse primer does not anneal exactly to template (3\u2032 end requires \u226512 nt exact match).${hint}` };
+    }
 
     const warnings = [];
     if (fwdHits.length > 1) warnings.push(`Forward primer binds ${fwdHits.length} sites (using longest/first match).`);
@@ -15332,7 +15708,10 @@
   const $seqSelBar = $('seq-sel-bar');
   const $seqSelStats = $('seq-sel-stats');
 
+  const SEQ_COL_PX = 9; // Must match --seq-col in plasmid.css
+
   const _seqViewState = {
+    bpPerRowMode: '60', // '60' | '80' | '100' | '120' | '150' | 'auto'
     bpPerRow: 60,
     showRe: true,
     showPrimers: true,
@@ -15352,6 +15731,22 @@
     _cachedCdsMaps: null,
     _lastRenderRange: ''
   };
+
+  function _getEffectiveSeqBpr() {
+    if (_seqViewState.bpPerRowMode !== 'auto') {
+      const fixed = parseInt(_seqViewState.bpPerRowMode) || 60;
+      _seqViewState.bpPerRow = fixed;
+      return fixed;
+    }
+    const scrollW = $seqViewScroll?.clientWidth || (typeof window !== 'undefined' ? Math.max(480, (window.innerWidth || 1200) - 430) : 900);
+    // Subtract scroll padding (40) + row block padding/borders (26) + left/right coords (58 + 58) + scrollbar/buffer (18)
+    const availW = Math.max(360, scrollW - 200);
+    const cols = Math.max(40, Math.floor(availW / SEQ_COL_PX / 10) * 10);
+    _seqViewState.bpPerRow = cols;
+    const autoOpt = $('seq-opt-bpr')?.querySelector('option[value="auto"]');
+    if (autoOpt) autoOpt.textContent = `Fit window (${cols} bp)`;
+    return cols;
+  }
 
   function searchSequenceMotif(query, mode, seq, circular) {
     const s = (seq || '').toUpperCase().replace(/[^ATCGURYSWKMBDHVN]/g, '');
@@ -15479,7 +15874,7 @@
     }
     _seqViewState._cachedPrimers = pHits;
 
-    // Precompute CDS amino-acid positions (1-based center bp -> { aa, color, strand })
+    // Precompute CDS amino-acid positions (1-based center bp -> { aa, color, codon, aaPos, featName })
     const cdsFwd = new Map();
     const cdsRev = new Map();
     features.forEach(f => {
@@ -15489,11 +15884,13 @@
       const coding = isRev ? revComp(raw) : raw;
       const nCod = Math.floor(coding.length / 3);
       for (let c = 0; c < nCod; c++) {
-        const aa = CODON_TABLE[coding.slice(c * 3, c * 3 + 3)] || '?';
+        const codon = coding.slice(c * 3, c * 3 + 3);
+        const aa = CODON_TABLE[codon] || '?';
         const offset = isRev ? (raw.length - 1 - (c * 3 + 1)) : (c * 3 + 1);
         const bp1 = ((f.start - 1 + offset) % n + n) % n + 1;
-        if (isRev) cdsRev.set(bp1, { aa, color: f.color || '#db2777' });
-        else cdsFwd.set(bp1, { aa, color: f.color || '#16a34a' });
+        const entry = { aa, codon, aaPos: c + 1, featName: f.name, color: f.color || (isRev ? '#db2777' : '#16a34a') };
+        if (isRev) cdsRev.set(bp1, entry);
+        else cdsFwd.set(bp1, entry);
       }
     });
     _seqViewState._cachedCdsMaps = { fwd: cdsFwd, rev: cdsRev };
@@ -15525,26 +15922,27 @@
     const hasSel = selStart >= 1 && selEnd >= 1;
     const sLo = hasSel ? Math.min(selStart, selEnd) : -1;
     const sHi = hasSel ? Math.max(selStart, selEnd) : -1;
+    const rowTrackW = `calc(${rowLen} * var(--seq-col))`;
 
     let html = `<div class="seq-row-block" data-row-start="${rowStart1}">`;
 
-    // 1. Restriction enzyme track
+    // 1. Restriction enzyme track (aligned to exact --seq-col nucleotide grid)
     if (showRe) {
       const rowRes = _seqViewState._cachedUniqueRe.filter(r => r.pos >= rowStart1 && r.pos <= rowEnd1);
       if (rowRes.length > 0) {
-        html += '<div class="seq-track-layer">';
+        html += `<div class="seq-track-layer" style="width:${rowTrackW}">`;
         let lastEndCol = -99;
         rowRes.forEach(r => {
           const col = r.pos - rowStart1;
           if (col < lastEndCol) return; // avoid overlapping enzyme labels on same row
-          lastEndCol = col + Math.max(8, r.name.length + 2);
-          html += `<span class="seq-re-tag" style="left:${col}ch" title="${escHtml(r.name)} (${r.pos} bp)">${escHtml(r.name)}</span>`;
+          lastEndCol = col + Math.max(6, Math.ceil((r.name.length * 6.4 + 14) / SEQ_COL_PX));
+          html += `<span class="seq-re-tag" style="left:calc(${col} * var(--seq-col))" title="${escHtml(r.name)} (${r.pos} bp)">${escHtml(r.name)}</span>`;
         });
         html += '</div>';
       }
     }
 
-    // 2. Primer track
+    // 2. Primer track (aligned to exact --seq-col nucleotide grid + multi-line continuation & mismatch badge)
     if (showPrimers && _seqViewState._cachedPrimers.length > 0) {
       const rowPrimers = _seqViewState._cachedPrimers.filter(p => {
         const b = p.bind;
@@ -15552,23 +15950,44 @@
         return rowEnd1 >= b.start || rowStart1 <= b.end;
       });
       if (rowPrimers.length > 0) {
-        html += '<div class="seq-track-layer">';
+        html += `<div class="seq-track-layer" style="width:${rowTrackW}">`;
         rowPrimers.forEach(p => {
           const b = p.bind;
-          let segS = b.wraps ? (rowStart1 <= b.end ? rowStart1 : Math.max(rowStart1, b.start)) : Math.max(rowStart1, b.start);
-          let segE = b.wraps ? (rowStart1 <= b.end ? Math.min(rowEnd1, b.end) : rowEnd1) : Math.min(rowEnd1, b.end);
+          let segS, segE, contL = false, contR = false;
+          if (!b.wraps) {
+            segS = Math.max(rowStart1, b.start);
+            segE = Math.min(rowEnd1, b.end);
+            contL = segS > b.start;
+            contR = segE < b.end;
+          } else if (rowStart1 <= b.end) {
+            segS = rowStart1;
+            segE = Math.min(rowEnd1, b.end);
+            contL = true;
+            contR = segE < b.end;
+          } else {
+            segS = Math.max(rowStart1, b.start);
+            segE = rowEnd1;
+            contL = segS > b.start;
+            contR = true;
+          }
           if (segE < segS) return;
           const col = segS - rowStart1;
-          const span = Math.max(3, segE - segS + 1);
-          const arrow = b.strand === 1 ? '\u25b8' : '\u25c2';
+          const span = Math.max(2, segE - segS + 1);
+          const hasMm = (b.mismatches || 0) > 0 || (b.gaps || 0) > 0;
+          const mmInfo = hasMm
+            ? ` · ${[b.mismatches ? b.mismatches + ' mm' : '', b.gaps ? b.gaps + ' gap' : ''].filter(Boolean).join(', ')}`
+            : '';
           const tail = b.tailLen > 0 ? ` (+${b.tailLen})` : '';
-          html += `<span class="seq-primer-bar" data-pidx="${p.pIdx}" style="left:${col}ch;width:${span}ch;background:${p.color}" title="${escHtml(p.name)} (${b.annealTm.toFixed(1)}°C${tail})">${arrow} ${escHtml(p.name)}${tail}</span>`;
+          const pCls = `seq-primer-bar${hasMm ? ' has-mm' : ''}${contL ? ' cont-left' : ''}${contR ? ' cont-right' : ''}`;
+          const leftSym = contL ? (b.strand === 1 ? '\u00bb' : '\u00ab') : (b.strand === -1 ? '\u25c2' : '');
+          const rightSym = contR ? (b.strand === 1 ? '\u00bb' : '\u00ab') : (b.strand === 1 ? '\u25b8' : '');
+          html += `<span class="${pCls}" data-pidx="${p.pIdx}" style="left:calc(${col} * var(--seq-col));width:calc(${span} * var(--seq-col));background:${p.color}" title="${escHtml(p.name)} (${b.start}..${b.end}, ${b.annealTm.toFixed(1)}°C${tail}${mmInfo})">${leftSym ? `<span>${leftSym}</span>` : ''}<span class="seq-feat-lbl">${escHtml(p.name)}${tail}${mmInfo}</span>${rightSym ? `<span>${rightSym}</span>` : ''}</span>`;
         });
         html += '</div>';
       }
     }
 
-    // 3. Top strand (5'->3')
+    // 3. Top & Bottom DNA strands (each base occupies exact var(--seq-col))
     let topBases = '';
     let botBases = '';
     for (let i = rowStart0; i < rowEnd0; i++) {
@@ -15584,35 +16003,57 @@
     html += `<div class="seq-strand-line seq-strand-top"><span class="seq-coord">${rowStart1}</span><span class="seq-bases">${topBases}</span><span class="seq-coord-r">${rowEnd1}</span></div>`;
     html += `<div class="seq-strand-line seq-strand-bot"><span class="seq-coord"></span><span class="seq-bases">${botBases}</span></div>`;
 
-    // 4. Translation layer
+    // 4. Translation layer (every AA centered cleanly beneath its exact middle nucleotide column)
     if (transMode === 'cds' && _seqViewState._cachedCdsMaps) {
       const { fwd, rev } = _seqViewState._cachedCdsMaps;
       let hasFwd = false, hasRev = false;
-      let fLine = '', rLine = '';
+      let fCells = '', rCells = '';
       for (let bp1 = rowStart1; bp1 <= rowEnd1; bp1++) {
+        const col = bp1 - rowStart1;
         const fc = fwd.get(bp1);
-        if (fc) { hasFwd = true; fLine += `<span style="color:${fc.color};font-weight:700">${fc.aa}</span>`; }
-        else fLine += ' ';
+        if (fc) {
+          hasFwd = true;
+          fCells += `<span class="seq-aa${fc.aa === '*' ? ' seq-aa-stop' : ''}" style="left:calc(${col} * var(--seq-col));width:var(--seq-col);color:${fc.color}" title="${escHtml(fc.featName)} · ${fc.aa}${fc.aaPos} (${fc.codon})">${fc.aa}</span>`;
+        }
         const rc = rev.get(bp1);
-        if (rc) { hasRev = true; rLine += `<span style="color:${rc.color};font-weight:700">${rc.aa}</span>`; }
-        else rLine += ' ';
+        if (rc) {
+          hasRev = true;
+          rCells += `<span class="seq-aa${rc.aa === '*' ? ' seq-aa-stop' : ''}" style="left:calc(${col} * var(--seq-col));width:var(--seq-col);color:${rc.color}" title="${escHtml(rc.featName)} · ${rc.aa}${rc.aaPos} (${rc.codon})">${rc.aa}</span>`;
+        }
       }
-      if (hasFwd) html += `<div class="seq-trans-line"><span class="seq-coord">AA +</span><span class="seq-trans-chars">${fLine}</span></div>`;
-      if (hasRev) html += `<div class="seq-trans-line"><span class="seq-coord">AA &minus;</span><span class="seq-trans-chars">${rLine}</span></div>`;
+      if (hasFwd) html += `<div class="seq-trans-line"><span class="seq-coord">AA +</span><span class="seq-trans-chars" style="width:${rowTrackW}">${fCells}</span></div>`;
+      if (hasRev) html += `<div class="seq-trans-line"><span class="seq-coord">AA &minus;</span><span class="seq-trans-chars" style="width:${rowTrackW}">${rCells}</span></div>`;
     } else if (transMode === '6frame') {
       const n = seq.length;
       for (let f = 0; f < 3; f++) {
-        let line = '';
+        let cells = '';
         for (let i = rowStart0; i < rowEnd0; i++) {
           if ((i - f) >= 0 && (i - f) % 3 === 1 && i + 1 < n) {
-            line += CODON_TABLE[seq.slice(i - 1, i + 2)] || ' ';
-          } else line += ' ';
+            const codon = seq.slice(i - 1, i + 2);
+            const aa = CODON_TABLE[codon] || '?';
+            const col = i - rowStart0;
+            cells += `<span class="seq-aa${aa === '*' ? ' seq-aa-stop' : ''}" style="left:calc(${col} * var(--seq-col));width:var(--seq-col)" title="Frame +${f + 1}: ${codon} (${aa})">${aa}</span>`;
+          }
         }
-        html += `<div class="seq-trans-line"><span class="seq-coord">+${f + 1}</span><span class="seq-trans-chars">${line}</span></div>`;
+        html += `<div class="seq-trans-line"><span class="seq-coord">+${f + 1}</span><span class="seq-trans-chars" style="width:${rowTrackW}">${cells}</span></div>`;
+      }
+      for (let f = 0; f < 3; f++) {
+        let cells = '';
+        for (let i = rowStart0; i < rowEnd0; i++) {
+          // Reverse frame -(f+1): codons start from 3' end of sequence at (n - 1 - f) moving left
+          const rOff = (n - 1 - f) - i;
+          if (rOff >= 1 && rOff % 3 === 1 && i - 1 >= 0 && i + 1 < n) {
+            const codon = revComp(seq.slice(i - 1, i + 2));
+            const aa = CODON_TABLE[codon] || '?';
+            const col = i - rowStart0;
+            cells += `<span class="seq-aa${aa === '*' ? ' seq-aa-stop' : ''}" style="left:calc(${col} * var(--seq-col));width:var(--seq-col)" title="Frame -${f + 1}: ${codon} (${aa})">${aa}</span>`;
+          }
+        }
+        html += `<div class="seq-trans-line"><span class="seq-coord">&minus;${f + 1}</span><span class="seq-trans-chars" style="width:${rowTrackW}">${cells}</span></div>`;
       }
     }
 
-    // 5. Feature bars
+    // 5. Feature bars (exact --seq-col alignment + multi-line continuation & directional arrowheads)
     if (showFeats) {
       const rowFeats = [];
       features.forEach((f, fIdx) => {
@@ -15620,11 +16061,19 @@
         const wraps = f.start > f.end;
         if (!wraps) {
           if (f.end >= rowStart1 && f.start <= rowEnd1) {
-            rowFeats.push({ f, fIdx, s: Math.max(rowStart1, f.start), e: Math.min(rowEnd1, f.end) });
+            const s = Math.max(rowStart1, f.start);
+            const e = Math.min(rowEnd1, f.end);
+            rowFeats.push({ f, fIdx, s, e, contL: s > f.start, contR: e < f.end });
           }
         } else {
-          if (rowEnd1 >= f.start) rowFeats.push({ f, fIdx, s: Math.max(rowStart1, f.start), e: rowEnd1 });
-          if (rowStart1 <= f.end) rowFeats.push({ f, fIdx, s: rowStart1, e: Math.min(rowEnd1, f.end) });
+          if (rowEnd1 >= f.start) {
+            const s = Math.max(rowStart1, f.start);
+            rowFeats.push({ f, fIdx, s, e: rowEnd1, contL: s > f.start, contR: true });
+          }
+          if (rowStart1 <= f.end) {
+            const e = Math.min(rowEnd1, f.end);
+            rowFeats.push({ f, fIdx, s: rowStart1, e, contL: true, contR: e < f.end });
+          }
         }
       });
       if (rowFeats.length > 0) {
@@ -15636,13 +16085,33 @@
           else laneEnds[lane] = rf.e;
           rf.lane = lane;
         });
-        const h = laneEnds.length * 18;
-        html += `<div class="seq-feat-layer" style="height:${h}px">`;
+        const laneH = 20;
+        const h = laneEnds.length * laneH;
+        html += `<div class="seq-feat-layer" style="height:${h}px;width:${rowTrackW}">`;
         rowFeats.forEach(rf => {
           const col = rf.s - rowStart1;
           const span = Math.max(1, rf.e - rf.s + 1);
-          const dir = rf.f.direction === 1 ? ' \u2192' : rf.f.direction === -1 ? ' \u2190' : '';
-          html += `<div class="seq-feat-bar" data-fidx="${rf.fIdx}" style="left:${col}ch;width:${span}ch;top:${rf.lane * 18}px;background:${rf.f.color || '#6366f1'}" title="${escHtml(rf.f.name)} (${rf.f.start}..${rf.f.end})">${escHtml(rf.f.name)}${dir}</div>`;
+          const dir = rf.f.direction || 0;
+          const hasHeadR = dir === 1 && !rf.contR && span >= 2;
+          const hasHeadL = dir === -1 && !rf.contL && span >= 2;
+          const cls = [
+            'seq-feat-bar',
+            rf.contL ? 'cont-left' : '',
+            rf.contR ? 'cont-right' : '',
+            hasHeadR ? 'has-head-right' : '',
+            hasHeadL ? 'has-head-left' : ''
+          ].filter(Boolean).join(' ');
+          const leftSym = rf.contL
+            ? (dir === 1 ? '\u00bb' : dir === -1 ? '\u00ab' : '\u22ef')
+            : (dir === -1 ? '\u25c2' : '');
+          const rightSym = rf.contR
+            ? (dir === 1 ? '\u00bb' : dir === -1 ? '\u00ab' : '\u22ef')
+            : (dir === 1 ? '\u25b8' : '');
+          const dirDesc = dir === 1 ? 'Fwd 5\u2032\u21923\u2032' : dir === -1 ? 'Rev 3\u2032\u21905\u2032' : 'Undirected';
+          const contDesc = (rf.contL && rf.contR) ? ' · spans multiple lines'
+            : rf.contL ? ' · continued from previous line'
+            : rf.contR ? ' · continues on next line' : '';
+          html += `<div class="${cls}" data-fidx="${rf.fIdx}" style="left:calc(${col} * var(--seq-col));width:calc(${span} * var(--seq-col));top:${rf.lane * laneH}px;background:${rf.f.color || '#6366f1'}" title="${escHtml(rf.f.name)} (${rf.f.start}..${rf.f.end} · ${dirDesc}${contDesc})">${leftSym ? `<span class="seq-feat-sym">${leftSym}</span>` : ''}<span class="seq-feat-lbl">${escHtml(rf.f.name)}</span>${rightSym ? `<span class="seq-feat-sym">${rightSym}</span>` : ''}</div>`;
         });
         html += '</div>';
       }
@@ -15674,9 +16143,9 @@
     }
 
     const compSeq = complement(seq);
-    const bpr = _seqViewState.bpPerRow || 80;
+    const bpr = _getEffectiveSeqBpr();
     const totalRows = Math.ceil(seq.length / bpr);
-    const estRowH = 128;
+    const estRowH = _seqViewState.transMode === '6frame' ? 210 : 132;
 
     // Virtualize when plasmid is long (> 60 rows / ~4.8 kb) and viewport height is known
     const vpH = $seqViewScroll?.clientHeight || 0;
@@ -15745,9 +16214,10 @@
     if (!m || !$seqViewScroll) return;
     _seqViewState.activeMatchIdx = idx;
     if ($seqSearchCount) $seqSearchCount.textContent = `${idx + 1} / ${_seqViewState.matches.length}`;
-    const bpr = _seqViewState.bpPerRow || 80;
+    const bpr = _getEffectiveSeqBpr();
+    const estRowH = _seqViewState.transMode === '6frame' ? 210 : 132;
     const row = Math.floor((m.start - 1) / bpr);
-    $seqViewScroll.scrollTop = Math.max(0, row * 128 - 80);
+    $seqViewScroll.scrollTop = Math.max(0, row * estRowH - 80);
     _renderSequenceView(false);
   }
 
@@ -15787,7 +16257,28 @@
   $('seq-opt-primers')?.addEventListener('change', e => { _seqViewState.showPrimers = !!e.target.checked; _renderSequenceView(false); });
   $('seq-opt-feats')?.addEventListener('change', e => { _seqViewState.showFeats = !!e.target.checked; _renderSequenceView(false); });
   $('seq-opt-trans')?.addEventListener('change', e => { _seqViewState.transMode = e.target.value; _renderSequenceView(false); });
-  $('seq-opt-bpr')?.addEventListener('change', e => { _seqViewState.bpPerRow = parseInt(e.target.value) || 80; _renderSequenceView(false); });
+  $('seq-opt-bpr')?.addEventListener('change', e => {
+    _seqViewState.bpPerRowMode = e.target.value || '60';
+    if (_seqViewState.bpPerRowMode !== 'auto') {
+      const autoOpt = e.target.querySelector('option[value="auto"]');
+      if (autoOpt) autoOpt.textContent = 'Fit window';
+    }
+    _renderSequenceView(false);
+  });
+  // Automatically recalculate bp/row when container resizes in "Fit window" mode
+  if ($seqViewScroll && typeof ResizeObserver === 'function') {
+    let _seqLastAutoBpr = 0;
+    const _seqRo = new ResizeObserver(() => {
+      if (viewMode === 'sequence' && _seqViewState.bpPerRowMode === 'auto') {
+        const nextBpr = _getEffectiveSeqBpr();
+        if (nextBpr !== _seqLastAutoBpr) {
+          _seqLastAutoBpr = nextBpr;
+          _renderSequenceView(false);
+        }
+      }
+    });
+    _seqRo.observe($seqViewScroll);
+  }
   $('seq-back-map-btn')?.addEventListener('click', () => setViewMode(isPlasmidCircular() ? (lastMapView || 'circular') : 'linear'));
 
   // Interactive click & drag selection on bases, plus click feature/primer bars
